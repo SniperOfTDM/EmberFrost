@@ -1,0 +1,252 @@
+package com.sniperoftdm.emberfrost.gl
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES30
+import android.opengl.GLES32
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
+import com.sniperoftdm.emberfrost.nativecore.EmberfrostNative
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.ShortBuffer
+
+/**
+ * M2 + N6 Live Preview Pipeline:
+ *   Camera2 -> SurfaceTexture (OES) -> GLES 3.2 Fragment Shader (33^3 3D LUT + Focus Peaking) -> SurfaceView
+ */
+class PreviewLutRenderer(
+    private val context: Context
+) {
+    private var glThread: HandlerThread? = null
+    private var glHandler: Handler? = null
+
+    private var eglCore: EglCore? = null
+    private var windowSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    private var programId: Int = 0
+    private var oesTexId: Int = 0
+    private var lutTexId: Int = 0
+    private var lutSize: Int = 33
+
+    private var cameraSurfaceTexture: SurfaceTexture? = null
+    private val texMatrix = FloatArray(16)
+
+    @Volatile var lutStrength: Float = 1.0f
+    @Volatile var focusPeakingEnabled: Boolean = false
+    @Volatile var focusPeakingThreshold: Float = 0.22f
+
+    private var viewportW: Int = 1080
+    private var viewportH: Int = 1920
+
+    private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(4 * 4 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            // x, y, u, v (triangle strip)
+            put(
+                floatArrayOf(
+                    -1f, -1f, 0f, 0f,
+                     1f, -1f, 1f, 0f,
+                    -1f,  1f, 0f, 1f,
+                     1f,  1f, 1f, 1f
+                )
+            )
+            position(0)
+        }
+
+    fun start(outputSurface: Surface, width: Int, height: Int, onSurfaceTextureReady: (SurfaceTexture) -> Unit) {
+        stop()
+        viewportW = width.coerceAtLeast(1)
+        viewportH = height.coerceAtLeast(1)
+
+        val thread = HandlerThread("EmberfrostGLPreview").also { it.start() }
+        val handler = Handler(thread.looper)
+        glThread = thread
+        glHandler = handler
+
+        handler.post {
+            val core = EglCore().also { it.init() }
+            eglCore = core
+            windowSurface = core.createWindowSurface(outputSurface)
+            core.makeCurrent(windowSurface)
+
+            programId = compileProgram(
+                readAssetText("shaders/preview_lut.vert"),
+                readAssetText("shaders/preview_lut.frag")
+            )
+            oesTexId = createOesTexture()
+            lutTexId = createLut3dTexture(EmberfrostNative.createIdentityLutRgba16f(lutSize), lutSize)
+
+            val st = SurfaceTexture(oesTexId).apply {
+                setOnFrameAvailableListener({ renderFrame() }, handler)
+            }
+            cameraSurfaceTexture = st
+            onSurfaceTextureReady(st)
+        }
+    }
+
+    fun updateViewport(width: Int, height: Int) {
+        glHandler?.post {
+            viewportW = width.coerceAtLeast(1)
+            viewportH = height.coerceAtLeast(1)
+        }
+    }
+
+    fun uploadLutRgba16f(rgba16f: ShortArray, size: Int = 33) {
+        glHandler?.post {
+            if (lutTexId == 0) return@post
+            lutSize = size
+            val buf: ShortBuffer = ByteBuffer.allocateDirect(rgba16f.size * 2)
+                .order(ByteOrder.nativeOrder())
+                .asShortBuffer()
+                .apply {
+                    put(rgba16f)
+                    position(0)
+                }
+            GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
+            GLES30.glTexImage3D(
+                GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA16F,
+                size, size, size, 0, GLES32.GL_RGBA, GLES30.GL_HALF_FLOAT, buf
+            )
+            GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+        }
+    }
+
+    private fun renderFrame() {
+        val st = cameraSurfaceTexture ?: return
+        val core = eglCore ?: return
+        if (windowSurface == EGL14.EGL_NO_SURFACE || programId == 0) return
+
+        st.updateTexImage()
+        st.getTransformMatrix(texMatrix)
+
+        GLES32.glViewport(0, 0, viewportW, viewportH)
+        GLES32.glUseProgram(programId)
+
+        GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(programId, "uTexMatrix"), 1, false, texMatrix, 0)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLutSize"), lutSize.toFloat())
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLutStrength"), lutStrength)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uFocusPeakingOn"), if (focusPeakingEnabled) 1 else 0)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uPeakThreshold"), focusPeakingThreshold)
+        GLES32.glUniform2f(
+            GLES32.glGetUniformLocation(programId, "uTexelSize"),
+            1.0f / viewportW.toFloat(),
+            1.0f / viewportH.toFloat()
+        )
+
+        GLES32.glActiveTexture(GLES32.GL_TEXTURE0)
+        GLES32.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uCameraTex"), 0)
+
+        GLES32.glActiveTexture(GLES32.GL_TEXTURE1)
+        GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uLutTex"), 1)
+
+        quadVertices.position(0)
+        GLES32.glEnableVertexAttribArray(0)
+        GLES32.glVertexAttribPointer(0, 2, GLES32.GL_FLOAT, false, 16, quadVertices)
+
+        quadVertices.position(2)
+        GLES32.glEnableVertexAttribArray(1)
+        GLES32.glVertexAttribPointer(1, 2, GLES32.GL_FLOAT, false, 16, quadVertices)
+
+        GLES32.glDrawArrays(GLES32.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES32.glDisableVertexAttribArray(0)
+        GLES32.glDisableVertexAttribArray(1)
+        core.swapBuffers(windowSurface)
+    }
+
+    fun stop() {
+        val handler = glHandler
+        if (handler != null) {
+            handler.post {
+                runCatching { cameraSurfaceTexture?.release() }
+                cameraSurfaceTexture = null
+                if (oesTexId != 0) GLES32.glDeleteTextures(1, intArrayOf(oesTexId), 0)
+                if (lutTexId != 0) GLES32.glDeleteTextures(1, intArrayOf(lutTexId), 0)
+                if (programId != 0) GLES32.glDeleteProgram(programId)
+                oesTexId = 0
+                lutTexId = 0
+                programId = 0
+                eglCore?.destroySurface(windowSurface)
+                windowSurface = EGL14.EGL_NO_SURFACE
+                eglCore?.release()
+                eglCore = null
+            }
+        }
+        glThread?.quitSafely()
+        glThread = null
+        glHandler = null
+    }
+
+    private fun readAssetText(path: String): String =
+        context.assets.open(path).bufferedReader().use { it.readText() }
+
+    private fun createOesTexture(): Int {
+        val ids = IntArray(1)
+        GLES32.glGenTextures(1, ids, 0)
+        GLES32.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, ids[0])
+        GLES32.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES32.GL_TEXTURE_MIN_FILTER, GLES32.GL_LINEAR)
+        GLES32.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES32.GL_TEXTURE_MAG_FILTER, GLES32.GL_LINEAR)
+        GLES32.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES32.GL_TEXTURE_WRAP_S, GLES32.GL_CLAMP_TO_EDGE)
+        GLES32.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES32.GL_TEXTURE_WRAP_T, GLES32.GL_CLAMP_TO_EDGE)
+        return ids[0]
+    }
+
+    private fun createLut3dTexture(rgba16f: ShortArray, size: Int): Int {
+        val ids = IntArray(1)
+        GLES32.glGenTextures(1, ids, 0)
+        val tex = ids[0]
+        val buf = ByteBuffer.allocateDirect(rgba16f.size * 2)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+            .apply {
+                put(rgba16f)
+                position(0)
+            }
+        GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, tex)
+        GLES32.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES32.GL_TEXTURE_MIN_FILTER, GLES32.GL_LINEAR)
+        GLES32.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES32.GL_TEXTURE_MAG_FILTER, GLES32.GL_LINEAR)
+        GLES32.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES32.GL_TEXTURE_WRAP_S, GLES32.GL_CLAMP_TO_EDGE)
+        GLES32.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES32.GL_TEXTURE_WRAP_T, GLES32.GL_CLAMP_TO_EDGE)
+        GLES32.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES32.GL_CLAMP_TO_EDGE)
+        GLES30.glTexImage3D(
+            GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA16F,
+            size, size, size, 0, GLES32.GL_RGBA, GLES30.GL_HALF_FLOAT, buf
+        )
+        GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+        return tex
+    }
+
+    private fun compileProgram(vertSrc: String, fragSrc: String): Int {
+        val vs = compileShader(GLES32.GL_VERTEX_SHADER, vertSrc)
+        val fs = compileShader(GLES32.GL_FRAGMENT_SHADER, fragSrc)
+        val prog = GLES32.glCreateProgram()
+        GLES32.glAttachShader(prog, vs)
+        GLES32.glAttachShader(prog, fs)
+        GLES32.glLinkProgram(prog)
+        val status = IntArray(1)
+        GLES32.glGetProgramiv(prog, GLES32.GL_LINK_STATUS, status, 0)
+        check(status[0] != 0) { "Shader link failed: ${GLES32.glGetProgramInfoLog(prog)}" }
+        GLES32.glDeleteShader(vs)
+        GLES32.glDeleteShader(fs)
+        return prog
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val shader = GLES32.glCreateShader(type)
+        GLES32.glShaderSource(shader, src)
+        GLES32.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES32.glGetShaderiv(shader, GLES32.GL_COMPILE_STATUS, status, 0)
+        check(status[0] != 0) { "Shader compile failed: ${GLES32.glGetShaderInfoLog(shader)}" }
+        return shader
+    }
+}
