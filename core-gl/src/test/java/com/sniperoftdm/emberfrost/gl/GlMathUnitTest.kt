@@ -36,4 +36,40 @@ class GlMathUnitTest {
         assertEquals(w.toLong() * h.toLong(), coveredArea)
         assertTrue(tiles.all { it.width in 1..256 && it.height in 1..256 })
     }
+
+    @Test
+    fun n4DehazeAndSoftwareGlareSuppression_behavePhysicallyAndHonestyLabelIsMaintained() {
+        // Honesty rule: label must never claim physical CPL
+        assertTrue(!DehazeGlareParams.FEATURE_LABEL.contains("CPL", ignoreCase = true))
+
+        // Koschmieder dehaze: distant hazy pixel (d_rel = 0.0 -> z_rel = 1.0) recovers contrast toward scene radiance
+        val atm = doubleArrayOf(0.8, 0.85, 0.9)
+        val hazyFar = doubleArrayOf(0.55, 0.60, 0.65)
+        val dehazedFar = OpticalShaderReferenceMath.applyKoschmiederDehaze(hazyFar, atm, dRel = 0.0, beta = 0.8)
+        val dehazedNear = OpticalShaderReferenceMath.applyKoschmiederDehaze(hazyFar, atm, dRel = 1.0, beta = 0.8)
+        // Near object (z_rel = 0) should be untouched (t = 1.0)
+        assertEquals(hazyFar[0], dehazedNear[0], 1e-6)
+        // Far hazy object darkens back below atmospheric haze veil
+        assertTrue(dehazedFar[0] < hazyFar[0])
+
+        // Software specular glare suppression reduces bright achromatic water glare while sparing saturated foliage
+        val brightGlare = doubleArrayOf(0.92, 0.90, 0.89)
+        val suppressed = OpticalShaderReferenceMath.applySoftwareSpecularGlareSuppression(
+            brightGlare, waterPlusFoliageMask = 1.0, kGlare = 0.8
+        )
+        assertTrue(suppressed[0] < brightGlare[0] - 0.3)
+
+        val saturatedLeaf = doubleArrayOf(0.10, 0.45, 0.08)
+        val leafOut = OpticalShaderReferenceMath.applySoftwareSpecularGlareSuppression(
+            saturatedLeaf, waterPlusFoliageMask = 1.0, kGlare = 1.0
+        )
+        assertEquals(saturatedLeaf[1], leafOut[1], 1e-6)
+    }
+
+    @Test
+    fun m4FilmGrainEnvelope_peaksAtMidtonesAndVanishesAtExtremes() {
+        assertEquals(0.0, OpticalShaderReferenceMath.luminanceZonedGrainEnvelope(0.0), 1e-9)
+        assertEquals(1.0, OpticalShaderReferenceMath.luminanceZonedGrainEnvelope(0.5), 1e-9)
+        assertEquals(0.0, OpticalShaderReferenceMath.luminanceZonedGrainEnvelope(1.0), 1e-9)
+    }
 }
