@@ -7,6 +7,10 @@
 #include "color/oklab_lut.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
+#include "math/guided_filter.hpp"
+#include "nature/focus_stack.hpp"
+#include "nature/virtual_gnd.hpp"
+#include "nature/virtual_nd.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -419,6 +423,156 @@ void test_p4_bayer_kernel_merge() {
     std::cout << "[PASS] test_p4_bayer_kernel_merge\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 8: M4 Guided Filter & N1 Semantic Horizon-Locked Virtual GND
+// ---------------------------------------------------------------------------
+void test_guided_filter_and_virtual_gnd() {
+    const int w = 64, h = 64;
+    // Top half (y < 32): bright sky (L_short=2.0, L_long=10.0 clipped), bottom half: dark mountain (0.2)
+    std::vector<float> l_short(static_cast<size_t>(w) * h * 3);
+    std::vector<float> l_long(static_cast<size_t>(w) * h * 3);
+    std::vector<float> raw_sky(static_cast<size_t>(16) * 16, 0.0f);
+
+    for (int y = 0; y < h; ++y) {
+        const bool is_sky = (y < 32);
+        for (int x = 0; x < w; ++x) {
+            const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+            for (int c = 0; c < 3; ++c) {
+                l_short[i + c] = is_sky ? 2.0f : 0.05f;
+                l_long[i + c]  = is_sky ? 8.0f : 0.25f;
+            }
+        }
+    }
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            raw_sky[static_cast<size_t>(y) * 16 + x] = 1.0f;
+        }
+    }
+
+    VirtualGndConfig cfg;
+    cfg.width = w;
+    cfg.height = h;
+    cfg.mask_width = 16;
+    cfg.mask_height = 16;
+    cfg.ev_sky_trim = -1.0f; // 0.5x sky radiance => 2.0 * 0.5 = 1.0
+    cfg.guided_radius = 4;
+    cfg.feather_radius = 1;
+
+    std::vector<float> refined_mask;
+    auto gnd = blend_semantic_virtual_gnd(l_short.data(), l_long.data(), raw_sky.data(), cfg, &refined_mask);
+
+    // Deep sky (y=8) should take trimmed L_short = 1.0
+    check_near("n1_gnd_sky", gnd[(8u * w + 32u) * 3u], 1.0, 0.05);
+    // Deep mountain (y=54) should take L_long = 0.25
+    check_near("n1_gnd_terrain", gnd[(54u * w + 32u) * 3u], 0.25, 0.05);
+    // Sharp horizon snap: mask just above horizon > 0.75, just below < 0.25
+    check_true("m4_guided_sky_above_ridge", refined_mask[28u * w + 32u] > 0.75f);
+    check_true("m4_guided_terrain_below_ridge", refined_mask[35u * w + 32u] < 0.25f);
+    std::cout << "[PASS] test_guided_filter_and_virtual_gnd\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: N2 Handheld Computational Focus Stacking
+// ---------------------------------------------------------------------------
+void test_n2_focus_stacking() {
+    const int w = 64, h = 64;
+    // Frame 0: sharp checkerboard on left half, blurred on right half
+    // Frame 1: blurred on left half, sharp checkerboard on right half
+    std::vector<float> f0(static_cast<size_t>(w) * h * 3, 0.5f);
+    std::vector<float> f1(static_cast<size_t>(w) * h * 3, 0.5f);
+
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float sharp_val = (((x / 2) + (y / 2)) % 2 == 0) ? 0.9f : 0.1f;
+            const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+            for (int c = 0; c < 3; ++c) {
+                f0[i + c] = (x < w / 2) ? sharp_val : 0.5f;
+                f1[i + c] = (x >= w / 2) ? sharp_val : 0.5f;
+            }
+        }
+    }
+
+    FocusStackConfig cfg;
+    cfg.width = w;
+    cfg.height = h;
+    cfg.pyramid_levels = 5;
+    cfg.beta_f = 15.0f;
+    cfg.compensate_breathing = false;
+
+    auto fused = fuse_focus_stack_laplacian({f0.data(), f1.data()}, cfg);
+    std::vector<float> fused_y(static_cast<size_t>(w) * h);
+    for (size_t i = 0; i < fused_y.size(); ++i) {
+        fused_y[i] = fused[i * 3 + 1];
+    }
+    auto sml_fused = compute_sml_sharpness_map(fused_y.data(), w, h);
+
+    // Both left (16, 32) and right (48, 32) halves must be sharp in the fused output!
+    check_true("n2_left_half_sharp", sml_fused[32u * w + 16u] > 5.0f);
+    check_true("n2_right_half_sharp", sml_fused[32u * w + 48u] > 5.0f);
+    std::cout << "[PASS] test_n2_focus_stacking\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: N3 Motion-Selective Virtual ND & Peak Splash Freeze
+// ---------------------------------------------------------------------------
+void test_n3_virtual_nd_and_peak_splash() {
+    const int w = 48, h = 48;
+    const size_t n = static_cast<size_t>(w) * h;
+
+    // Top half static rock (M_static=1), bottom half moving water (M_water=1)
+    std::vector<float> m_water(n, 0.0f);
+    std::vector<float> m_sky(n, 0.0f);
+    for (int y = h / 2; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            m_water[static_cast<size_t>(y) * w + x] = 1.0f;
+        }
+    }
+
+    // 4 frames: frame 2 has a crisp high-energy wave splash in the water region!
+    std::vector<std::vector<float>> frames(4, std::vector<float>(n * 3, 0.3f));
+    for (int f = 0; f < 4; ++f) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+                if (y < h / 2) {
+                    // Static rock texture
+                    const float rock = 0.4f + 0.2f * std::sin(x * 0.4f) * std::cos(y * 0.4f);
+                    frames[f][i + 0] = rock;
+                    frames[f][i + 1] = rock;
+                    frames[f][i + 2] = rock;
+                } else {
+                    // Water: frame 2 has high-frequency splash foam, others are calm
+                    const float foam = (f == 2)
+                        ? ((((x + y) % 2) == 0) ? 0.95f : 0.15f)
+                        : (0.25f + 0.05f * f);
+                    frames[f][i + 0] = foam;
+                    frames[f][i + 1] = foam;
+                    frames[f][i + 2] = foam;
+                }
+            }
+        }
+    }
+
+    VirtualNdConfig cfg;
+    cfg.width = w;
+    cfg.height = h;
+    cfg.sub_steps = 2;
+    cfg.peak_splash_freeze = true;
+
+    auto res = merge_motion_selective_virtual_nd(
+        {frames[0].data(), frames[1].data(), frames[2].data(), frames[3].data()},
+        m_water.data(),
+        m_sky.data(),
+        cfg
+    );
+
+    check_true("n3_peak_splash_selects_frame_2", res.peak_splash_frame_index == 2);
+    // Static rock pixel preserved accurately
+    const size_t rock_i = (10u * w + 20u) * 3u;
+    check_near("n3_static_rock_preserved", res.linear_rgb[rock_i], frames[0][rock_i], 1e-4);
+    std::cout << "[PASS] test_n3_virtual_nd_and_peak_splash (k_peak=" << res.peak_splash_frame_index << ")\n";
+}
+
 } // namespace
 
 int main() {
@@ -429,6 +583,9 @@ int main() {
     test_m1_hdr_radiance_merge();
     test_m2_oklab_and_lut();
     test_p4_bayer_kernel_merge();
+    test_guided_filter_and_virtual_gnd();
+    test_n2_focus_stacking();
+    test_n3_virtual_nd_and_peak_splash();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";
