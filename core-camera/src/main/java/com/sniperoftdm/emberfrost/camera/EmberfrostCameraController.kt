@@ -8,6 +8,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicLong
 
 data class LiveTelemetryState(
     val capability: CameraCapabilityReport? = null,
@@ -70,6 +72,7 @@ class EmberfrostCameraController(
     private var rawBurstReader: ImageReader? = null
 
     private var closedSignal: CompletableDeferred<Unit>? = null
+    private val sessionGeneration = AtomicLong(0L)
     private var imuBuffer: ImuSyncBuffer = ImuSyncBuffer(isRealtimeCameraClock = true)
     private var prevAnalyzerY: ByteArray? = null
     private var latestCapabilities: CameraCapabilityReport? = null
@@ -101,8 +104,9 @@ class EmberfrostCameraController(
     @SuppressLint("MissingPermission")
     fun start(previewSurfaceTexture: SurfaceTexture) {
         stop()
+        val generation = sessionGeneration.incrementAndGet()
 
-        val cap = CameraCapabilitiesProbe.probeBackPrimaryCamera(cameraManager)
+        val cap = runCatching { CameraCapabilitiesProbe.probeBackPrimaryCamera(cameraManager) }.getOrNull()
         if (cap == null) {
             _telemetry.value = _telemetry.value.copy(statusMessage = "No camera device available")
             return
@@ -162,34 +166,70 @@ class EmberfrostCameraController(
         }
 
         closedSignal = CompletableDeferred()
-        cameraManager.openCamera(cap.cameraId, object : CameraDevice.StateCallback() {
-            override fun onOpened(camera: CameraDevice) {
-                cameraDevice = camera
-                createThreeSurfaceSession(camera, handler)
-            }
+        try {
+            cameraManager.openCamera(cap.cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (sessionGeneration.get() != generation) {
+                        // stop() or a newer start() already ran before onOpened arrived: close immediately
+                        runCatching { camera.close() }
+                        return
+                    }
+                    cameraDevice = camera
+                    createThreeSurfaceSession(camera, handler, generation)
+                }
 
-            override fun onDisconnected(camera: CameraDevice) {
-                camera.close()
-                cameraDevice = null
-            }
+                override fun onDisconnected(camera: CameraDevice) {
+                    runCatching { camera.close() }
+                    if (cameraDevice === camera) {
+                        cameraDevice = null
+                    }
+                    _telemetry.value = _telemetry.value.copy(statusMessage = "Camera disconnected")
+                }
 
-            override fun onClosed(camera: CameraDevice) {
-                closedSignal?.complete(Unit)
-            }
+                override fun onClosed(camera: CameraDevice) {
+                    if (cameraDevice === camera) {
+                        cameraDevice = null
+                    }
+                    closedSignal?.complete(Unit)
+                }
 
-            override fun onError(camera: CameraDevice, error: Int) {
-                camera.close()
-                cameraDevice = null
-                _telemetry.value = _telemetry.value.copy(statusMessage = "Camera error $error")
-            }
-        }, handler)
+                override fun onError(camera: CameraDevice, error: Int) {
+                    runCatching { camera.close() }
+                    if (cameraDevice === camera) {
+                        cameraDevice = null
+                    }
+                    closedSignal?.complete(Unit)
+                    _telemetry.value = _telemetry.value.copy(statusMessage = "Camera error $error")
+                }
+            }, handler)
+        } catch (e: CameraAccessException) {
+            handleCameraStartFailure("Camera access error: ${e.reason}")
+        } catch (e: SecurityException) {
+            handleCameraStartFailure("Camera permission denied")
+        } catch (e: IllegalArgumentException) {
+            handleCameraStartFailure("Invalid camera configuration: ${e.message}")
+        }
     }
 
-    private fun createThreeSurfaceSession(camera: CameraDevice, handler: Handler) {
+    private fun handleCameraStartFailure(message: String) {
+        closedSignal?.complete(Unit)
+        stop()
+        _telemetry.value = _telemetry.value.copy(statusMessage = message)
+    }
+
+    private fun createThreeSurfaceSession(camera: CameraDevice, handler: Handler, generation: Long) {
+        if (sessionGeneration.get() != generation) {
+            runCatching { camera.close() }
+            return
+        }
         val surfaces = mutableListOf<Surface>()
         previewSurface?.let { surfaces.add(it) }
         analyzerReader?.surface?.let { surfaces.add(it) }
         rawBurstReader?.surface?.let { surfaces.add(it) }
+        if (surfaces.isEmpty()) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "No valid output surfaces")
+            return
+        }
 
         val outputConfigs = surfaces.map { OutputConfiguration(it) }
         val executor = Executor { cmd -> handler.post(cmd) }
@@ -199,63 +239,86 @@ class EmberfrostCameraController(
             executor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
+                    if (sessionGeneration.get() != generation) {
+                        runCatching { session.close() }
+                        return
+                    }
                     captureSession = session
                     _telemetry.value = _telemetry.value.copy(statusMessage = "Live 60 FPS Preview")
-                    applyRepeatingPreviewRequest()
+                    applyRepeatingPreviewRequest(generation)
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
+                    runCatching { session.close() }
                     _telemetry.value = _telemetry.value.copy(statusMessage = "Session configure failed")
                 }
             }
         )
-        camera.createCaptureSession(sessionConfig)
+        try {
+            camera.createCaptureSession(sessionConfig)
+        } catch (e: CameraAccessException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Session creation failed: ${e.reason}")
+        } catch (e: IllegalStateException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Camera closed during session setup")
+        } catch (e: IllegalArgumentException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Unsupported surface configuration")
+        }
     }
 
-    private fun applyRepeatingPreviewRequest() {
+    private fun applyRepeatingPreviewRequest(expectedGeneration: Long = sessionGeneration.get()) {
+        if (sessionGeneration.get() != expectedGeneration) return
         val device = cameraDevice ?: return
         val session = captureSession ?: return
         val prevSurf = previewSurface ?: return
         val handler = cameraHandler ?: return
 
-        val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-            addTarget(prevSurf)
-            analyzerReader?.surface?.let { addTarget(it) }
-            if (infinityLockConfig.enabled) {
-                set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                set(CaptureRequest.LENS_FOCUS_DISTANCE, infinityLockConfig.calibratedInfinityDiopters)
-            } else {
-                set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-            }
-            set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-        }
-
-        session.setRepeatingRequest(
-            builder.build(),
-            object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(
-                    session: CameraCaptureSession,
-                    request: CaptureRequest,
-                    result: TotalCaptureResult
-                ) {
-                    val ts = result.get(CaptureResult.SENSOR_TIMESTAMP)
-                    if (ts != null) {
-                        imuBuffer.observeCameraClockPair(ts, SystemClock.elapsedRealtimeNanos())
-                        synchronized(latestResults) { latestResults[ts] = result }
-                    }
-                    val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
-                    val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
-                    val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: _telemetry.value.lastFocusDistanceDiopters
-                    _telemetry.value = _telemetry.value.copy(
-                        syncMode = imuBuffer.syncMode,
-                        lastIso = iso,
-                        lastExposureNs = expNs,
-                        lastFocusDistanceDiopters = focus
-                    )
+        try {
+            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(prevSurf)
+                analyzerReader?.surface?.let { addTarget(it) }
+                if (infinityLockConfig.enabled) {
+                    set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                    set(CaptureRequest.LENS_FOCUS_DISTANCE, infinityLockConfig.calibratedInfinityDiopters)
+                } else {
+                    set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 }
-            },
-            handler
-        )
+                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            }
+
+            session.setRepeatingRequest(
+                builder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        if (sessionGeneration.get() != expectedGeneration) return
+                        val ts = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                        if (ts != null) {
+                            imuBuffer.observeCameraClockPair(ts, SystemClock.elapsedRealtimeNanos())
+                            synchronized(latestResults) { latestResults[ts] = result }
+                        }
+                        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
+                        val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
+                        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: _telemetry.value.lastFocusDistanceDiopters
+                        _telemetry.value = _telemetry.value.copy(
+                            syncMode = imuBuffer.syncMode,
+                            lastIso = iso,
+                            lastExposureNs = expNs,
+                            lastFocusDistanceDiopters = focus
+                        )
+                    }
+                },
+                handler
+            )
+        } catch (e: CameraAccessException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Preview request failed: ${e.reason}")
+        } catch (e: IllegalStateException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Capture session closed")
+        } catch (e: IllegalArgumentException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Invalid preview request target")
+        }
     }
 
     /**
@@ -276,21 +339,26 @@ class EmberfrostCameraController(
             if (recipe != null && recipe.evLong > 0.25) add(recipe.evLong)
         }
 
-        val requests = evOffsets.map { ev ->
-            device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                addTarget(rawSurf)
-                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-                val scaledExp = (baseExpNs.toDouble() * Math.pow(2.0, ev)).toLong().coerceIn(50_000L, 1_000_000_000L)
-                set(CaptureRequest.SENSOR_EXPOSURE_TIME, scaledExp)
-                set(CaptureRequest.SENSOR_SENSITIVITY, baseIso)
-                if (infinityLockConfig.enabled) {
-                    set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                    set(CaptureRequest.LENS_FOCUS_DISTANCE, infinityLockConfig.calibratedInfinityDiopters)
-                }
-            }.build()
+        try {
+            val requests = evOffsets.map { ev ->
+                device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(rawSurf)
+                    set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                    val scaledExp = (baseExpNs.toDouble() * Math.pow(2.0, ev)).toLong().coerceIn(50_000L, 1_000_000_000L)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, scaledExp)
+                    set(CaptureRequest.SENSOR_SENSITIVITY, baseIso)
+                    if (infinityLockConfig.enabled) {
+                        set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                        set(CaptureRequest.LENS_FOCUS_DISTANCE, infinityLockConfig.calibratedInfinityDiopters)
+                    }
+                }.build()
+            }
+            session.captureBurst(requests, null, handler)
+        } catch (e: CameraAccessException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Burst capture failed: ${e.reason}")
+        } catch (e: IllegalStateException) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Session closed before burst")
         }
-
-        session.captureBurst(requests, null, handler)
     }
 
     private fun processAnalyzerImage(image: Image, cap: CameraCapabilityReport) {
@@ -375,6 +443,8 @@ class EmberfrostCameraController(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun stop() {
+        // Bump generation first so any late onOpened / onConfigured callback closes immediately
+        sessionGeneration.incrementAndGet()
         sensorManager.unregisterListener(this)
         runCatching { captureSession?.close() }
         captureSession = null
