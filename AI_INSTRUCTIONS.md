@@ -8,6 +8,7 @@ This file captures the owner's standing orders, workflow rules, engineering inva
   - Good: `Add clean-room Camera2 preview and IMU timestamp sync`
   - Bad: `feat(camera): add camera2 pipeline`
 - **Public Content Tone:** All public-facing text (commit messages, tags, release notes, README) should read cleanly and naturally like a human engineer wrote them.
+- **Granular Commit Rule:** Make a dedicated, focused commit for **every individual feature, every individual fix, every hardening improvement, and every test suite addition**. Never lump multiple unrelated features or an entire phase into a single large commit. Keep commit history rich, transparent, and easy to trace.
 - **4-Stage Push Cadence:**
   1. **Push 1 (Build Start):** Push when kicking off a new phase / build milestone.
   2. **Push 2 (Feature Complete):** Push after each major feature is completed and verified.
