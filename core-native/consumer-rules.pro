@@ -1,0 +1,1 @@
+-keep class com.sniperoftdm.emberfrost.nativecore.EmberfrostNative { *; }

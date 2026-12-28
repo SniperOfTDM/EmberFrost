@@ -1,0 +1,439 @@
+#include "alignment/gyro_integrator.hpp"
+#include "alignment/intrinsics.hpp"
+#include "alignment/rolling_shutter.hpp"
+#include "alignment/tile_aligner.hpp"
+#include "bayer/bayer_kernel_merge.hpp"
+#include "bayer/malvar_demosaic.hpp"
+#include "color/oklab_lut.hpp"
+#include "hdr/radiance_merge.hpp"
+#include "hdr/raw_linearize.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace emberfrost;
+
+constexpr double kPi = 3.14159265358979323846;
+int g_failures = 0;
+
+void check_near(const char* name, double actual, double expected, double tol) {
+    if (std::abs(actual - expected) > tol || std::isnan(actual)) {
+        std::cerr << "[FAIL] " << name << ": actual=" << actual
+                  << " expected=" << expected << " tol=" << tol << "\n";
+        ++g_failures;
+    }
+}
+
+void check_true(const char* name, bool cond) {
+    if (!cond) {
+        std::cerr << "[FAIL] " << name << "\n";
+        ++g_failures;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 1: Section 1.1 Camera Intrinsics Matrix K & Inverse
+// ---------------------------------------------------------------------------
+void test_intrinsics() {
+    auto k = CameraIntrinsics::from_fallback(5.0, 6.4, 4000, 3000);
+    check_near("K.fx", k.fx, (5.0 / 6.4) * 4000.0, 1e-9);
+    check_near("K.fy", k.fy, (5.0 / 6.4) * 4000.0, 1e-9);
+    check_near("K.cx", k.cx, 2000.0, 1e-9);
+    check_near("K.cy", k.cy, 1500.0, 1e-9);
+
+    Mat3 prod = mat3_mul(k.to_matrix(), k.to_inverse_matrix());
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            check_near("K*inv(K)", prod(r, c), (r == c ? 1.0 : 0.0), 1e-12);
+        }
+    }
+    std::cout << "[PASS] test_intrinsics\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: Section 1.2 Gyro Quaternion Integration & Shake Integral
+// ---------------------------------------------------------------------------
+void test_gyro_integration() {
+    // Pure Z-axis rotation at pi/2 rad/s for 1.0 second => 90 degree rotation around Z
+    std::vector<GyroSample> samples;
+    const double wz = kPi * 0.5;
+    for (int i = 0; i <= 500; ++i) {
+        samples.push_back(GyroSample{i * 0.002, 0.0, 0.0, wz});
+    }
+
+    Quaternion q = GyroIntegrator::integrate(samples, 0.0, 1.0);
+    Mat3 r = q.to_rotation_matrix();
+
+    // Rotating [1, 0, 0] by +90 deg around Z yields [0, 1, 0]
+    Vec3 v = mat3_mul_vec(r, Vec3{1.0, 0.0, 0.0});
+    check_near("R_z90.x", v.x, 0.0, 1e-4);
+    check_near("R_z90.y", v.y, 1.0, 1e-4);
+    check_near("R_z90.z", v.z, 0.0, 1e-4);
+
+    // Reverse interval should invert rotation
+    Quaternion q_rev = GyroIntegrator::integrate(samples, 1.0, 0.0);
+    Quaternion id = quat_mul(q, q_rev);
+    check_near("q * q_rev .w", std::abs(id.w), 1.0, 1e-6);
+
+    // N6 Shake angle integral over [0.2, 0.7] = 0.5 * (pi/2)
+    double theta = GyroIntegrator::integrate_shake_angle(samples, 0.2, 0.7);
+    check_near("shake_angle", theta, 0.5 * wz, 1e-5);
+
+    double rms = GyroIntegrator::compute_omega_rms(samples, 0.0, 1.0);
+    check_near("omega_rms", rms, wz, 1e-5);
+    std::cout << "[PASS] test_gyro_integration\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: Section 1.3 Rolling-Shutter Strip Homography
+// ---------------------------------------------------------------------------
+void test_rolling_shutter_strips() {
+    auto k = CameraIntrinsics::from_calibration(3000.0, 3000.0, 2000.0, 1500.0);
+    // Accelerating yaw rate around Y: wy(t) = 0.5 * t rad/s so different readout rows see different rotations
+    std::vector<GyroSample> samples;
+    for (int i = 0; i <= 200; ++i) {
+        double t = i * 0.001;
+        samples.push_back(GyroSample{t, 0.0, 0.5 * t, 0.0});
+    }
+
+    // Ref frame starts at t=0.0, target frame starts at t=0.033s, readout=0.020s
+    auto field = compute_rolling_shutter_strips(k, samples, 0.0, 0.033, 0.020, 3000, 16);
+    check_true("16 strips created", field.homographies.size() == 16);
+
+    // Analytic check: integral of 0.5*t dt = 0.25*(t_i^2 - t_ref^2)
+    const double t_ref_top = (93.75 / 3000.0) * 0.020;
+    const double t_i_top   = 0.033 + t_ref_top;
+    const double exp_top_u = 3000.0 * std::tan(0.25 * (t_i_top * t_i_top - t_ref_top * t_ref_top));
+
+    const double t_ref_bot = (2906.25 / 3000.0) * 0.020;
+    const double t_i_bot   = 0.033 + t_ref_bot;
+    const double exp_bot_u = 3000.0 * std::tan(0.25 * (t_i_bot * t_i_bot - t_ref_bot * t_ref_bot));
+
+    Vec2 off_top = field.initial_offset(2000.0, 93.75);
+    Vec2 off_bot = field.initial_offset(2000.0, 2906.25);
+    check_near("rolling_shutter_top_u", off_top.x, exp_top_u, 0.01);
+    check_near("rolling_shutter_bot_u", off_bot.x, exp_bot_u, 0.01);
+    check_true("rolling shutter varies top-to-bottom", off_bot.x > off_top.x + 0.9);
+    check_near("pure yaw produces ~0 vertical shift at principal row", off_top.y, 0.0, 0.5);
+    std::cout << "[PASS] test_rolling_shutter_strips (top_u=" << off_top.x << ", bot_u=" << off_bot.x << ")\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 4: Section 1.4 Coarse-to-Fine Tile-Pyramid Block Matching + Sub-Pixel
+// ---------------------------------------------------------------------------
+void test_tile_pyramid_alignment() {
+    const int w = 160;
+    const int h = 160;
+
+    // Non-periodic smooth multi-scale Gaussian-blob natural texture (exact analytic evaluation at any sub-pixel)
+    struct Blob { double cx, cy, sigma, amp; };
+    std::mt19937 blob_rng(1337);
+    std::uniform_real_distribution<double> pos_d(0.0, static_cast<double>(w));
+    std::uniform_real_distribution<double> sig_d(3.0, 14.0);
+    std::uniform_real_distribution<double> amp_d(-90.0, 90.0);
+    std::vector<Blob> blobs(140);
+    for (auto& b : blobs) {
+        b = Blob{pos_d(blob_rng), pos_d(blob_rng), sig_d(blob_rng), amp_d(blob_rng)};
+    }
+    auto eval_pattern = [&](double x, double y) -> uint8_t {
+        double v = 128.0;
+        for (const auto& b : blobs) {
+            const double dx = x - b.cx;
+            const double dy = y - b.cy;
+            v += b.amp * std::exp(-(dx * dx + dy * dy) / (2.0 * b.sigma * b.sigma));
+        }
+        return static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
+    };
+
+    const double true_u = 6.35;
+    const double true_v = -5.25;
+
+    GrayImageU8 ref{w, h, std::vector<uint8_t>(static_cast<size_t>(w) * h)};
+    GrayImageU8 tgt{w, h, std::vector<uint8_t>(static_cast<size_t>(w) * h)};
+
+    // Target satisfies T_i(x + true_u, y + true_v) == T_ref(x, y) => T_i(x, y) = pattern(x - true_u, y - true_v)
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            ref.data[static_cast<size_t>(y) * w + x] = eval_pattern(x, y);
+            tgt.data[static_cast<size_t>(y) * w + x] = eval_pattern(x - true_u, y - true_v);
+        }
+    }
+
+    AlignmentConfig cfg;
+    cfg.num_levels = 3;
+    cfg.tile_size = 16;
+    cfg.search_radius = 4;
+
+    TileFlowGrid flow = align_tile_pyramid(ref, tgt, cfg, nullptr);
+    Vec2 center_est = flow.sample_flow(w * 0.5, h * 0.5);
+
+    check_near("tile_align.u", center_est.x, true_u, 0.12);
+    check_near("tile_align.v", center_est.y, true_v, 0.12);
+    std::cout << "[PASS] test_tile_pyramid_alignment (est=" << center_est.x << ", " << center_est.y
+              << " vs true=" << true_u << ", " << true_v << ")\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: M1 RAW Linearization, LSC & Noise-Weighted Linear Radiance Merge
+// ---------------------------------------------------------------------------
+void test_m1_hdr_radiance_merge() {
+    // 5a: RAW linearization with black level & LSC
+    const int w = 64, h = 64;
+    std::vector<uint16_t> raw(static_cast<size_t>(w) * h, 544); // (544-64)/(1024-64) = 0.5
+    LensShadingMap lsc;
+    lsc.width = 2;
+    lsc.height = 2;
+    lsc.gains = {
+        1.0f, 1.0f, 1.0f, 1.0f,  1.2f, 1.2f, 1.2f, 1.2f,
+        1.0f, 1.0f, 1.0f, 1.0f,  1.2f, 1.2f, 1.2f, 1.2f
+    };
+    RawLinearizeParams lp;
+    lp.black_level = {64.0f, 64.0f, 64.0f, 64.0f};
+    lp.white_level = 1024.0f;
+    lp.lsc = &lsc;
+
+    auto lin = linearize_raw16(raw.data(), w, h, lp);
+    check_near("lin_left_lsc1.0", lin[0], 0.5, 1e-5);
+    check_near("lin_right_lsc1.2", lin[w - 1], 0.6, 1e-5);
+
+    // 5b: Noise-Weighted Linear Radiance Merge across 3 brackets:
+    //   - Shadow region (true radiance L=2.0): long exposure has much higher SNR -> dominates weight
+    //   - Highlight region (true radiance L=120.0): mid & long clip (>=0.95), short survives -> exact recovery
+    //   - Moving outlier pixel in long exposure -> rejected by M_mot!
+    //   - All-clipped extreme sun (L=5000.0): falls back to shortest exposure
+    const int mw = 4, mh = 1;
+    std::mt19937 rng(42);
+
+    const double exp_short = 0.005; // E = 0.005
+    const double exp_mid   = 0.020; // E = 0.020 (ref)
+    const double exp_long  = 0.080; // E = 0.080
+
+    const double true_L[4] = {2.0, 120.0, 5.0, 5000.0};
+    NoiseProfile np;
+    np.scale = {2e-4f, 2e-4f, 2e-4f, 2e-4f};
+    np.offset = {1e-5f, 1e-5f, 1e-5f, 1e-5f};
+
+    std::vector<float> f_short(4), f_mid(4), f_long(4);
+    for (int i = 0; i < 4; ++i) {
+        f_short[i] = static_cast<float>(std::min(1.0, true_L[i] * exp_short));
+        f_mid[i]   = static_cast<float>(std::min(1.0, true_L[i] * exp_mid));
+        f_long[i]  = static_cast<float>(std::min(1.0, true_L[i] * exp_long));
+    }
+    // Inject strong moving ghost in pixel 2 of long frame (should be rejected by M_mot)
+    f_long[2] = 0.80f; // corresponds to L=10.0 instead of true 5.0
+
+    std::vector<RadianceFrameInput> inputs = {
+        {f_short.data(), exp_short, 100.0, np},
+        {f_mid.data(),   exp_mid,   100.0, np},
+        {f_long.data(),  exp_long,  100.0, np}
+    };
+    RadianceMergeConfig mcfg;
+    mcfg.width = mw;
+    mcfg.height = mh;
+    mcfg.channels = 1;
+    mcfg.reference_index = 1;
+    mcfg.k_mot = 3.0f;
+
+    auto hdr = merge_linear_radiance_hdr(inputs, mcfg);
+
+    check_near("hdr_shadow_radiance", hdr[0], 2.0, 1e-4);
+    check_near("hdr_highlight_from_short", hdr[1], 120.0, 1e-3);
+    check_near("hdr_motion_rejected", hdr[2], 5.0, 0.05);
+    // Pixel 3 clipped in all frames: shortest exposure clamped to 1.0 => 1.0 / 0.005 = 200.0
+    check_near("hdr_all_clipped_fallback", hdr[3], 1.0 / exp_short, 1e-2);
+
+    // 5c: Monte-Carlo SNR optimality check on noisy frames
+    const int n_mc = 4096;
+    const double L_mc = 3.0;
+    std::vector<float> mc_s(n_mc), mc_m(n_mc), mc_l(n_mc);
+    for (int i = 0; i < n_mc; ++i) {
+        auto noisy = [&](double e) -> float {
+            double clean = L_mc * e;
+            double sigma = std::sqrt(np.scale[0] * clean + np.offset[0]);
+            std::normal_distribution<double> dist(clean, sigma);
+            return static_cast<float>(std::clamp(dist(rng), 0.0, 1.0));
+        };
+        mc_s[i] = noisy(exp_short);
+        mc_m[i] = noisy(exp_mid);
+        mc_l[i] = noisy(exp_long);
+    }
+    RadianceMergeConfig mc_cfg{n_mc, 1, 1, BayerPattern::RGGB, 1, 3.0f, 1e-12f};
+    auto mc_hdr = merge_linear_radiance_hdr(
+        {{mc_s.data(), exp_short, 100.0, np},
+         {mc_m.data(), exp_mid,   100.0, np},
+         {mc_l.data(), exp_long,  100.0, np}},
+        mc_cfg
+    );
+    double mse_mid = 0.0, mse_hdr = 0.0;
+    for (int i = 0; i < n_mc; ++i) {
+        double em = (mc_m[i] / exp_mid) - L_mc;
+        double eh = mc_hdr[i] - L_mc;
+        mse_mid += em * em;
+        mse_hdr += eh * eh;
+    }
+    mse_mid /= n_mc;
+    mse_hdr /= n_mc;
+    check_true("hdr_snr_beats_single_mid", mse_hdr < mse_mid * 0.35);
+    std::cout << "[PASS] test_m1_hdr_radiance_merge (MSE mid=" << mse_mid << " -> hdr=" << mse_hdr << ")\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: M2 Exact Bjorn Ottosson OKLab Roundtrip & 33^3 LUT Baker / Float16
+// ---------------------------------------------------------------------------
+void test_m2_oklab_and_lut() {
+    // Roundtrip across dense sRGB cube
+    double max_err = 0.0;
+    for (int ri = 0; ri <= 10; ++ri) {
+        for (int gi = 0; gi <= 10; ++gi) {
+            for (int bi = 0; bi <= 10; ++bi) {
+                const double r = srgb_to_linear(ri / 10.0);
+                const double g = srgb_to_linear(gi / 10.0);
+                const double b = srgb_to_linear(bi / 10.0);
+                OkLab3d lab = linear_srgb_to_oklab(r, g, b);
+                double rr = 0.0, gg = 0.0, bb = 0.0;
+                oklab_to_linear_srgb(lab, rr, gg, bb);
+                max_err = std::max(max_err, std::abs(r - rr));
+                max_err = std::max(max_err, std::abs(g - gg));
+                max_err = std::max(max_err, std::abs(b - bb));
+            }
+        }
+    }
+    check_true("oklab_roundtrip_error < 1e-6", max_err < 1e-6);
+
+    // Identity 33^3 LUT + RGBA16F packing roundtrip
+    Lut3D id = Lut3D::identity(33);
+    Rgb3f sample = id.sample_trilinear(0.37f, 0.62f, 0.81f);
+    check_near("id_lut.r", sample.r, 0.37, 1e-5);
+    check_near("id_lut.g", sample.g, 0.62, 1e-5);
+    check_near("id_lut.b", sample.b, 0.81, 1e-5);
+
+    auto half_buf = id.to_rgba16f();
+    check_true("rgba16f_size", half_buf.size() == 33u * 33u * 33u * 4u);
+    check_near("f16_roundtrip_0.5", float16_to_float32(float32_to_float16(0.5f)), 0.5, 1e-4);
+    check_near("f16_roundtrip_0.1234", float16_to_float32(float32_to_float16(0.1234f)), 0.1234, 5e-4);
+
+    // Reinhard Look DNA with identical source & reference must equal identity LUT
+    OkLabMoments stats{0.55, 0.02, -0.03, 0.18, 0.05, 0.06};
+    Lut3D reinhard_id = Lut3D::bake_reinhard_look_dna(stats, stats, 17, 1.0f);
+    Rgb3f s2 = reinhard_id.sample_trilinear(0.45f, 0.55f, 0.25f);
+    check_near("reinhard_self.r", s2.r, 0.45, 1e-3);
+    check_near("reinhard_self.g", s2.g, 0.55, 1e-3);
+    check_near("reinhard_self.b", s2.b, 0.25, 1e-3);
+
+    // .cube parser test (2x2x2 identity)
+    std::string cube =
+        "TITLE \"Test\"\n"
+        "LUT_3D_SIZE 2\n"
+        "0 0 0\n1 0 0\n0 1 0\n1 1 0\n"
+        "0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    Lut3D parsed;
+    check_true("parse_cube", Lut3D::parse_cube(cube, parsed));
+    Rgb3f s3 = parsed.sample_trilinear(0.25f, 0.5f, 0.75f);
+    check_near("parsed_cube.r", s3.r, 0.25, 1e-5);
+    check_near("parsed_cube.g", s3.g, 0.50, 1e-5);
+    check_near("parsed_cube.b", s3.b, 0.75, 1e-5);
+    std::cout << "[PASS] test_m2_oklab_and_lut (max_roundtrip_err=" << max_err << ")\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: P4 Multi-Frame Pre-Demosaic Bayer Anisotropic Kernel Regression
+// ---------------------------------------------------------------------------
+void test_p4_bayer_kernel_merge() {
+    const int w = 48, h = 48;
+    // Constant linear color scene (R=0.7, G=0.4, B=0.2) plus sharp vertical edge on right half
+    auto scene_rgb = [&](double x, double /*y*/, int c) -> float {
+        const bool right = (x >= 24.0);
+        if (c == 0) return right ? 0.80f : 0.30f;
+        if (c == 1) return right ? 0.60f : 0.20f;
+        return right ? 0.40f : 0.15f;
+    };
+
+    // Synthesize 4 sub-pixel shifted RGGB raw frames
+    const double shifts[4][2] = {{0.0, 0.0}, {0.5, 0.0}, {0.0, 0.5}, {0.5, 0.5}};
+    std::vector<std::vector<float>> raw_frames(4, std::vector<float>(static_cast<size_t>(w) * h));
+    std::vector<TileFlowGrid> flows(4);
+    std::vector<BayerFrameInput> inputs(4);
+
+    for (int f = 0; f < 4; ++f) {
+        const double ux = shifts[f][0];
+        const double uy = shifts[f][1];
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const int bc = bayer_channel_at(x, y, BayerPattern::RGGB);
+                const int rgb_c = (bc == 0 ? 0 : (bc == 3 ? 2 : 1));
+                // Sample at (x - ux, y - uy) so target(x + ux, y + uy) == ref(x, y)
+                raw_frames[f][static_cast<size_t>(y) * w + x] = scene_rgb(x - ux, y - uy, rgb_c);
+            }
+        }
+        flows[f].image_width = w;
+        flows[f].image_height = h;
+        flows[f].tile_size = 16;
+        flows[f].step = 8;
+        flows[f].grid_w = 1;
+        flows[f].grid_h = 1;
+        flows[f].u = {static_cast<float>(ux)};
+        flows[f].v = {static_cast<float>(uy)};
+
+        inputs[f].linear_cfa = raw_frames[f].data();
+        inputs[f].flow_from_ref = (f == 0 ? nullptr : &flows[f]);
+        inputs[f].flow_coord_scale = 1.0f;
+    }
+
+    BayerKernelMergeConfig cfg;
+    cfg.width = w;
+    cfg.height = h;
+    cfg.pattern = BayerPattern::RGGB;
+    cfg.reference_index = 0;
+    cfg.c_min = 0.35f;
+
+    std::vector<float> min_cov;
+    auto merged = merge_bayer_anisotropic_kernel(inputs, cfg, &min_cov);
+
+    // Check uniform interior left (10, 24) and right (36, 24)
+    const size_t i_left = (24u * w + 10u) * 3u;
+    check_near("p4_left.r", merged[i_left + 0], 0.30, 1e-3);
+    check_near("p4_left.g", merged[i_left + 1], 0.20, 1e-3);
+    check_near("p4_left.b", merged[i_left + 2], 0.15, 1e-3);
+
+    const size_t i_right = (24u * w + 36u) * 3u;
+    check_near("p4_right.r", merged[i_right + 0], 0.80, 1e-3);
+    check_near("p4_right.g", merged[i_right + 1], 0.60, 1e-3);
+    check_near("p4_right.b", merged[i_right + 2], 0.40, 1e-3);
+    check_true("p4_coverage_sufficient", min_cov[24u * w + 10u] > cfg.c_min);
+
+    // Coverage fallback test: set c_min absurdly high => must match Malvar-He-Cutler smoothly
+    BayerKernelMergeConfig fb_cfg = cfg;
+    fb_cfg.c_min = 1e6f;
+    auto fb_merged = merge_bayer_anisotropic_kernel({inputs[0]}, fb_cfg, nullptr);
+    auto malvar = demosaic_malvar_he_cutler(raw_frames[0].data(), w, h, BayerPattern::RGGB);
+    check_near("p4_fallback_matches_malvar", fb_merged[i_left + 0], malvar[i_left + 0], 1e-3);
+
+    std::cout << "[PASS] test_p4_bayer_kernel_merge\n";
+}
+
+} // namespace
+
+int main() {
+    test_intrinsics();
+    test_gyro_integration();
+    test_rolling_shutter_strips();
+    test_tile_pyramid_alignment();
+    test_m1_hdr_radiance_merge();
+    test_m2_oklab_and_lut();
+    test_p4_bayer_kernel_merge();
+
+    if (g_failures > 0) {
+        std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";
+        return 1;
+    }
+    std::cout << "\nALL CORE-NATIVE C++20 TESTS PASSED.\n";
+    return 0;
+}

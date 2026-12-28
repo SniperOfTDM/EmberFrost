@@ -1,0 +1,49 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(emberfrost_native LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(EMBERFROST_BUILD_ANDROID "Build Android JNI shared library" OFF)
+option(EMBERFROST_BUILD_TESTS "Build host C++20 unit tests" OFF)
+
+set(CORE_SOURCES
+    src/main/cpp/alignment/intrinsics.cpp
+    src/main/cpp/alignment/gyro_integrator.cpp
+    src/main/cpp/alignment/rolling_shutter.cpp
+    src/main/cpp/alignment/tile_aligner.cpp
+    src/main/cpp/hdr/raw_linearize.cpp
+    src/main/cpp/hdr/radiance_merge.cpp
+    src/main/cpp/color/oklab_lut.cpp
+    src/main/cpp/bayer/malvar_demosaic.cpp
+    src/main/cpp/bayer/bayer_kernel_merge.cpp
+)
+
+add_library(emberfrost_core STATIC ${CORE_SOURCES})
+target_include_directories(emberfrost_core PUBLIC src/main/cpp)
+target_compile_features(emberfrost_core PUBLIC cxx_std_20)
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    target_compile_options(emberfrost_core PRIVATE -O3 -ffast-math -fno-finite-math-only)
+else()
+    target_compile_options(emberfrost_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+endif()
+
+if(EMBERFROST_BUILD_ANDROID OR ANDROID)
+    add_library(emberfrost_native SHARED
+        src/main/cpp/jni/emberfrost_jni.cpp
+    )
+    target_link_libraries(emberfrost_native PRIVATE emberfrost_core log android)
+    target_compile_features(emberfrost_native PRIVATE cxx_std_20)
+endif()
+
+if(EMBERFROST_BUILD_TESTS)
+    enable_testing()
+    add_executable(emberfrost_native_tests
+        tests/test_main.cpp
+    )
+    target_link_libraries(emberfrost_native_tests PRIVATE emberfrost_core)
+    target_compile_features(emberfrost_native_tests PRIVATE cxx_std_20)
+    add_test(NAME emberfrost_native_tests COMMAND emberfrost_native_tests)
+endif()
