@@ -38,5 +38,9 @@ This file captures the owner's standing orders, workflow rules, engineering inva
   - `core-gl`: EGL 3.2 context, 60 FPS OES → 33³ 3D LUT preview + N6 Focus Peaking shader, N5 AgX Highlight Roll-Off GLSL, and tiled 256×256/512×512 offscreen compute/fragment runner.
   - `app`: Jetpack Compose Viewfinder UI, N7 Astro Sun Compass & Horizon Tilt HUD, live Look DNA toggle, Focus Peaking & Infinity Lock controls, and A3 Hardware Tier indicator.
   - Verified with all JVM unit tests, C++20 CTest, Python `pytest`, and R8-minified `:app:assembleRelease`.
-- **Phase 3 (Next):**
-  - Nature Mastery Suite (`N1` Virtual GND, `N2` Handheld Focus Stacking, `N3` Motion-Selective Virtual ND & Peak Splash Freeze, `N4` Depth-Scaled Dehaze & Software Specular Glare Suppression), `M3` Virtual Glass & 3D Relighting, and `M4` Material-Aware DSP.
+- **Phase 3 (Completed):**
+  - `core-native`: M4 O(N) Guided Filter mask refinement, N1 Semantic Horizon-Locked Virtual GND, N2 Handheld Focus Stacking (4-DOF focus-breathing similarity + 5×5 SML + 5–6 level Laplacian pyramid), and N3 Motion-Selective Virtual ND (static-mask alignment, Lucas-Kanade optical-flow sub-frame interpolation, and Peak Splash Freeze). Verified with 10/10 host C++20 CTest assertions.
+  - `core-gl`: M3 Virtual Glass & 3D Relighting (3×3 Scharr normals, CoC Vogel-spiral gather PSF, all 5 Optical Lens DNA profiles, Dual Kawase Film Halation, 3D Key/Rim relighting), M4 Material-Aware DSP (sky bilateral, skin frequency separation, clamped structure micro-contrast, foliage guard, luminance-zoned film grain), and N4 Depth-Scaled Koschmieder Dehaze & Software Specular Glare Suppression (strictly labeled as software glare suppression, never CPL).
+- **Phase 4 (Next):**
+  - `core-storage`: A4 atomic `ScenePacket` writer, tiled 64×64 RGB16F + byte-shuffle + Zstd/LZ4 `.efhdr` codec & benchmark harness, A2 `:darkroom` isolated process `ForegroundService` & checkpoint state machine, P1 Capture Integrity Proof (Keystore ECDSA P-256 + `LOWER_TRUST` root/bootloader guard + C2PA JUMBF compatibility).
+  - `core-ml`: Depth Anything V2 Small `.tflite`, 5-class semantic segmentation, Apache-2.0/MIT vision embedding matcher (license-verified), and A1 lazy Gemma 4 E2B LiteRT-LM mentor (`ThinkingConfig(enableThinking = false)`).
