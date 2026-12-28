@@ -11,7 +11,12 @@ local.properties
 *.dex
 captures/
 
-# Signing & Secrets (never commit)
+# Signing, Secrets & Local Personal Notes (never commit)
+AI_INSTRUCTIONS.md
+*.local.md
+.env
+.env.*
+*.secret
 *.keystore
 *.jks
 *.p12
