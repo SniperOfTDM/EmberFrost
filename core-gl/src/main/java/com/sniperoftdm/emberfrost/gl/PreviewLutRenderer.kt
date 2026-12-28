@@ -81,7 +81,9 @@ class PreviewLutRenderer(
                 readAssetText("shaders/preview_lut.frag")
             )
             oesTexId = createOesTexture()
-            lutTexId = createLut3dTexture(EmberfrostNative.createIdentityLutRgba16f(lutSize), lutSize)
+            val identityLut = EmberfrostNative.createIdentityLutRgba16f(lutSize)
+                ?: error("Failed to create identity LUT for size $lutSize")
+            lutTexId = createLut3dTexture(identityLut, lutSize)
 
             val st = SurfaceTexture(oesTexId).apply {
                 setOnFrameAvailableListener({ renderFrame() }, handler)
@@ -98,7 +100,15 @@ class PreviewLutRenderer(
         }
     }
 
-    fun uploadLutRgba16f(rgba16f: ShortArray, size: Int = 33) {
+    /**
+     * Uploads a packed RGBA16F 3D LUT to GL_TEXTURE_3D.
+     * Validates size in [2, 129] and rgba16f.size == size^3 * 4 using 64-bit math.
+     * Returns false and ignores the upload if validation fails.
+     */
+    fun uploadLutRgba16f(rgba16f: ShortArray, size: Int = 33): Boolean {
+        if (!isValidLutUpload(rgba16f.size, size)) {
+            return false
+        }
         glHandler?.post {
             if (lutTexId == 0) return@post
             lutSize = size
@@ -116,6 +126,7 @@ class PreviewLutRenderer(
             )
             GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
         }
+        return true
     }
 
     private fun renderFrame() {
@@ -201,6 +212,9 @@ class PreviewLutRenderer(
     }
 
     private fun createLut3dTexture(rgba16f: ShortArray, size: Int): Int {
+        require(isValidLutUpload(rgba16f.size, size)) {
+            "Invalid 3D LUT buffer: size=$size, shorts=${rgba16f.size}"
+        }
         val ids = IntArray(1)
         GLES32.glGenTextures(1, ids, 0)
         val tex = ids[0]
@@ -248,5 +262,19 @@ class PreviewLutRenderer(
         GLES32.glGetShaderiv(shader, GLES32.GL_COMPILE_STATUS, status, 0)
         check(status[0] != 0) { "Shader compile failed: ${GLES32.glGetShaderInfoLog(shader)}" }
         return shader
+    }
+
+    companion object {
+        const val MIN_LUT_SIZE = 2
+        const val MAX_LUT_SIZE = 129
+
+        fun isValidLutUpload(shortArrayLength: Int, lutSize: Int): Boolean {
+            if (lutSize !in MIN_LUT_SIZE..MAX_LUT_SIZE || shortArrayLength <= 0) {
+                return false
+            }
+            val s = lutSize.toLong()
+            val expectedShorts = s * s * s * 4L
+            return shortArrayLength.toLong() == expectedShorts
+        }
     }
 }

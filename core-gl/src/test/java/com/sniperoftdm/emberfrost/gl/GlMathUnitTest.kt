@@ -72,4 +72,21 @@ class GlMathUnitTest {
         assertEquals(1.0, OpticalShaderReferenceMath.luminanceZonedGrainEnvelope(0.5), 1e-9)
         assertEquals(0.0, OpticalShaderReferenceMath.luminanceZonedGrainEnvelope(1.0), 1e-9)
     }
+
+    @Test
+    fun lutUploadValidation_enforcesSizeBoundsAndExactBufferLength() {
+        assertTrue(PreviewLutRenderer.isValidLutUpload(33 * 33 * 33 * 4, 33))
+        assertTrue(PreviewLutRenderer.isValidLutUpload(2 * 2 * 2 * 4, 2))
+        assertTrue(PreviewLutRenderer.isValidLutUpload(129 * 129 * 129 * 4, 129))
+
+        // Out-of-range LUT sizes rejected
+        assertTrue(!PreviewLutRenderer.isValidLutUpload(4, 1))
+        assertTrue(!PreviewLutRenderer.isValidLutUpload(0, 0))
+        assertTrue(!PreviewLutRenderer.isValidLutUpload(130 * 130 * 130 * 4, 130))
+        assertTrue(!PreviewLutRenderer.isValidLutUpload(100, 10000))
+
+        // Mismatched buffer lengths rejected
+        assertTrue(!PreviewLutRenderer.isValidLutUpload(33 * 33 * 33 * 4 - 1, 33))
+        assertTrue(!PreviewLutRenderer.isValidLutUpload(33 * 33 * 33 * 3, 33))
+    }
 }
