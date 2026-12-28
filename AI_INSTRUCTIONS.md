@@ -32,7 +32,10 @@ This file captures the owner's standing orders, workflow rules, engineering inva
   - `core-native` C++20 + ARM NEON core: Section 1 alignment (K matrix, quaternion gyro integration, rolling-shutter strip homography, 3/4-level Gaussian luma pyramid + NEON L1 tile-pyramid block matching + 2D parabolic sub-pixel), M1 linear radiance merge, M2 exact Bjorn Ottosson OKLab & 33³ LUT baker, P4 multi-frame pre-demosaic Bayer anisotropic kernel regression with Malvar-He-Cutler coverage fallback. Verified with 7/7 host C++20 CTest assertions.
   - `core-field` N7 offline NOAA solar position, Golden/Blue Hour countdown, horizon tilt, and 3-layer depth composition analyzer. Verified with JUnit5.
   - `tools-pc` Python 3.12 OKLab 33³ regularized least-squares 3D LUT solver (`.cube` + `.eflut` RGBA16F binary export). Verified with 4/4 `pytest` tests.
-- **Phase 2 (In Progress):**
+- **Phase 2 (Completed):**
   - `core-camera`: P2 clean-room 3-surface Camera2 pipeline, IMU ring buffer & `SENSOR_INFO_TIMESTAMP_SOURCE` guard, P3 RAM-capped ZSL ring buffer, M1 Pre-Shutter Bracket Planner, N6 Gyro-Gated Night Stacker & Zero-Hunt Infinity Lock.
   - `core-gl`: EGL 3.2 context, 60 FPS OES → 33³ 3D LUT preview + N6 Focus Peaking shader, N5 AgX Highlight Roll-Off GLSL, and tiled 256×256/512×512 offscreen compute/fragment runner.
-  - `app`: Jetpack Compose Viewfinder UI, N7 Astro Sun Compass & Horizon Tilt HUD, live Look DNA switcher, Focus Peaking & Infinity Lock controls, and A3 Hardware Tier indicator.
+  - `app`: Jetpack Compose Viewfinder UI, N7 Astro Sun Compass & Horizon Tilt HUD, live Look DNA toggle, Focus Peaking & Infinity Lock controls, and A3 Hardware Tier indicator.
+  - Verified with all JVM unit tests, C++20 CTest, Python `pytest`, and R8-minified `:app:assembleRelease`.
+- **Phase 3 (Next):**
+  - Nature Mastery Suite (`N1` Virtual GND, `N2` Handheld Focus Stacking, `N3` Motion-Selective Virtual ND & Peak Splash Freeze, `N4` Depth-Scaled Dehaze & Software Specular Glare Suppression), `M3` Virtual Glass & 3D Relighting, and `M4` Material-Aware DSP.
