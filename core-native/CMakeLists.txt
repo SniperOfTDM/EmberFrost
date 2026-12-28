@@ -18,6 +18,10 @@ set(CORE_SOURCES
     src/main/cpp/color/oklab_lut.cpp
     src/main/cpp/bayer/malvar_demosaic.cpp
     src/main/cpp/bayer/bayer_kernel_merge.cpp
+    src/main/cpp/math/guided_filter.cpp
+    src/main/cpp/nature/virtual_gnd.cpp
+    src/main/cpp/nature/focus_stack.cpp
+    src/main/cpp/nature/virtual_nd.cpp
 )
 
 add_library(emberfrost_core STATIC ${CORE_SOURCES})
