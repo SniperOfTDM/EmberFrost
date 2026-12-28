@@ -36,10 +36,10 @@ object AgxReferenceMath {
         val yg = sigmoid6(xg)
         val yb = sigmoid6(xb)
 
-        // Step 4: M_outset
-        val mr = (1.19687900512017 * yr - 0.0528968517574562 * yg - 0.0529716355144438 * yb).coerceIn(0.0, 1.0)
-        val mg = (-0.0980208811401368 * yr + 1.15190312990417 * yg - 0.0980434501171241 * yb).coerceIn(0.0, 1.0)
-        val mb = (-0.0990297440797205 * yr - 0.0989611768448433 * yg + 1.15107367264116 * yb).coerceIn(0.0, 1.0)
+        // Step 4: M_outset (exact inverse of M_inset, preserving neutral gray identity)
+        val mr = (1.19687900512017 * yr - 0.0980208811401368 * yg - 0.0990297440797205 * yb).coerceIn(0.0, 1.0)
+        val mg = (-0.0528968517574562 * yr + 1.15190312990417 * yg - 0.0989611768448433 * yb).coerceIn(0.0, 1.0)
+        val mb = (-0.0529716355144438 * yr - 0.0980434501171241 * yg + 1.15107367264116 * yb).coerceIn(0.0, 1.0)
 
         // Step 5: Exact sRGB piecewise OETF
         return SrgbPixel(srgbOetf(mr), srgbOetf(mg), srgbOetf(mb))
