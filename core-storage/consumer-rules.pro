@@ -1,0 +1,1 @@
+# core-storage consumer rules

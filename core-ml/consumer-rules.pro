@@ -1,0 +1,1 @@
+# core-ml consumer rules

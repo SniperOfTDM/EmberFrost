@@ -1,0 +1,52 @@
+# Gradle & Android Build Outputs
+.gradle/
+build/
+**/build/
+.cxx/
+**/.cxx/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+
+# Signing & Secrets (never commit)
+*.keystore
+*.jks
+*.p12
+*.pem
+keystore.properties
+
+# IDE & Editor
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+
+# Native Host Test Build
+core-native/build-host/
+
+# Python tools-pc
+tools-pc/.venv/
+tools-pc/**/__pycache__/
+tools-pc/.pytest_cache/
+tools-pc/*.egg-info/
+tools-pc/src/*.egg-info/
+*.pyc
+
+# Large External ML Models & Staging Media (never commit binaries)
+*.tflite
+*.litertlm
+*.onnx
+*.efhdr
+*.dng
+*.raw
+*.bin
+!tools-pc/tests/**/*.bin
+
+# OS Artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
