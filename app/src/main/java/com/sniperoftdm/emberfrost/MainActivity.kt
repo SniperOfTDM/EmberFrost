@@ -2,11 +2,14 @@ package com.sniperoftdm.emberfrost
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -27,6 +30,7 @@ import com.sniperoftdm.emberfrost.storage.vault.OfflineVaultIndexer
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.EmberfrostPreferencesStore
 import com.sniperoftdm.emberfrost.ui.astro.AstroSunCompassScreen
+import com.sniperoftdm.emberfrost.ui.astro.OfflineDeviceLocationHelper
 import com.sniperoftdm.emberfrost.ui.camera.EmberfrostViewfinderScreen
 import com.sniperoftdm.emberfrost.ui.darkroom.DarkroomStudioScreen
 import com.sniperoftdm.emberfrost.ui.library.DeviceMediaVaultScanner
@@ -74,6 +78,10 @@ class MainActivity : ComponentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
 
         // Wire concrete tiled GLES 3.2 render handlers into :darkroom
@@ -110,12 +118,18 @@ class MainActivity : ComponentActivity() {
                 fun runOfflineLibraryScan(forceReindex: Boolean = false) {
                     scope.launch {
                         val updated = withContext(Dispatchers.IO) {
+                            val devLoc = OfflineDeviceLocationHelper.resolveOrFallback(applicationContext)
                             val candidates = DeviceMediaVaultScanner.collectAllCandidates(
                                 context = applicationContext,
                                 packetStore = packetStore,
                                 includeSystemGallery = hasMediaPermission
                             )
-                            vaultIndexer.indexCandidates(candidates, forceReindex = forceReindex)
+                            vaultIndexer.indexCandidates(
+                                candidates = candidates,
+                                forceReindex = forceReindex,
+                                fallbackLatitudeDeg = devLoc.latitudeDeg,
+                                fallbackLongitudeDeg = devLoc.longitudeDeg
+                            )
                         }
                         vaultEntries = updated.entries.values.toList()
                     }
@@ -143,6 +157,10 @@ class MainActivity : ComponentActivity() {
                             EmberfrostViewfinderScreen(
                                 hasCameraPermission = hasCameraPermission,
                                 tierReport = tierReport,
+                                packetStore = packetStore,
+                                defaultExportFormat = userPrefs.defaultExportFormat,
+                                publishExportsToGallery = userPrefs.publishExportsToGallery,
+                                embedC2paIntegrityProof = userPrefs.embedC2paIntegrityProof,
                                 leftHandedErgonomics = userPrefs.leftHandedErgonomics,
                                 defaultCinemaHudPro = userPrefs.defaultCinemaHudPro,
                                 hapticsEnabled = userPrefs.hapticsEnabled,
@@ -157,7 +175,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenAstroCompass = { destination = EmberfrostDestination.ASTRO_RADAR },
                                 onOpenSettings = { destination = EmberfrostDestination.SETTINGS_LAB },
-                                onBurstTriggered = { _, _ -> runOfflineLibraryScan(forceReindex = false) }
+                                onPhotoSaved = { runOfflineLibraryScan(forceReindex = false) }
                             )
                         }
 
