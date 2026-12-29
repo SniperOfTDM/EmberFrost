@@ -91,8 +91,11 @@ import com.sniperoftdm.emberfrost.camera.SelfTimerMode
 import com.sniperoftdm.emberfrost.camera.ShutterAngleEvaluation
 import com.sniperoftdm.emberfrost.field.ArSkyProjector
 import com.sniperoftdm.emberfrost.field.NoaaSolarCalculator
+import com.sniperoftdm.emberfrost.gl.AnamorphicDesqueeze
 import com.sniperoftdm.emberfrost.gl.CinemaScopeAnalyzer
 import com.sniperoftdm.emberfrost.gl.FocusPeakingColor
+import com.sniperoftdm.emberfrost.gl.LogPreviewProfile
+import com.sniperoftdm.emberfrost.gl.MonitorLutMode
 import com.sniperoftdm.emberfrost.gl.PreviewLutRenderer
 import com.sniperoftdm.emberfrost.gl.PreviewMonitorState
 import com.sniperoftdm.emberfrost.gl.WaveformDisplayMode
@@ -104,6 +107,18 @@ import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaGuard
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
+import com.sniperoftdm.emberfrost.storage.vault.VideoClipMarkerSidecar
+import com.sniperoftdm.emberfrost.storage.vault.VideoClipSidecarRecord
+import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
+import com.sniperoftdm.emberfrost.video.AudioCaptureConfig
+import com.sniperoftdm.emberfrost.video.BitrateCalculator
+import com.sniperoftdm.emberfrost.video.EmberfrostVideoRecorder
+import com.sniperoftdm.emberfrost.video.ProAudioCaptureEngine
+import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
+import com.sniperoftdm.emberfrost.video.VideoHdrMode
+import com.sniperoftdm.emberfrost.video.VideoPauseResumeController
+import com.sniperoftdm.emberfrost.video.VideoRecordTransportState
+import com.sniperoftdm.emberfrost.video.VideoRecordingConfig
 import com.sniperoftdm.emberfrost.ui.astro.OfflineDeviceLocationHelper
 import com.sniperoftdm.emberfrost.ui.components.FalseColorIreLegendBar
 import com.sniperoftdm.emberfrost.ui.components.LiveHistogramCanvas
@@ -223,6 +238,38 @@ fun EmberfrostViewfinderScreen(
     var wbEyedropperActive by remember { mutableStateOf(false) }
     var lightTrailMode by remember { mutableStateOf<LightTrailCompositeMode?>(null) }
 
+    // Cinema Video Recording State (100% offline Camera2 -> MediaCodec + Pro Audio + ISOBMFF tmcd)
+    var isVideoMode by remember { mutableStateOf(false) }
+    var showVideoDeck by remember { mutableStateOf(false) }
+    var videoConfig by remember { mutableStateOf(VideoRecordingConfig()) }
+    var audioConfig by remember { mutableStateOf(AudioCaptureConfig()) }
+    var videoTransportState by remember { mutableStateOf(VideoRecordTransportState.IDLE) }
+    var liveSmpteTimecode by remember { mutableStateOf("00:00:00:00") }
+    var videoMarkerCount by remember { mutableIntStateOf(0) }
+    var videoVfrWarning by remember { mutableStateOf(false) }
+    val videoRecorder = remember(cameraController) { EmberfrostVideoRecorder(cameraController) }
+    val proAudioEngine = remember(context) { ProAudioCaptureEngine(context.applicationContext) }
+    val audioTelemetry by proAudioEngine.telemetry.collectAsState()
+    val videoVaultStore = remember(context) { VideoClipVaultStore(File(context.filesDir, "video_vault")) }
+    var pauseResumeController by remember { mutableStateOf(VideoPauseResumeController()) }
+    val probedVideoCodecs = remember { runCatching { VideoCapabilitiesProber.probeHardwareCodecs() }.getOrDefault(emptyList()) }
+
+    LaunchedEffect(videoTransportState, videoConfig.fps, videoConfig.dropFrameTimecode) {
+        while (videoTransportState == VideoRecordTransportState.RECORDING || videoTransportState == VideoRecordTransportState.PAUSED) {
+            val activeMs = pauseResumeController.activeDurationMs()
+            val frameNum = ((activeMs / 1000.0) * videoConfig.fps).toLong()
+            liveSmpteTimecode = VideoPauseResumeController.formatSimpleTimecode(frameNum, videoConfig.fps, videoConfig.dropFrameTimecode)
+            delay(40L)
+        }
+        if (videoTransportState == VideoRecordTransportState.IDLE) {
+            liveSmpteTimecode = "00:00:00:00"
+        }
+    }
+
+    DisposableEffect(proAudioEngine) {
+        onDispose { proAudioEngine.stop() }
+    }
+
     val flashAlpha by animateFloatAsState(
         targetValue = if (shutterFlashTrigger) 0.72f else 0f,
         animationSpec = tween(durationMillis = 120),
@@ -339,6 +386,79 @@ fun EmberfrostViewfinderScreen(
                 shutterFlashTrigger = true
                 cameraController.triggerBracketedRawBurst()
             }
+        }
+    }
+
+    fun toggleVideoRecording() {
+        if (videoTransportState == VideoRecordTransportState.RECORDING || videoTransportState == VideoRecordTransportState.PAUSED) {
+            val markers = pauseResumeController.getMarkers()
+            val activeMs = pauseResumeController.stop()
+            val markersJson = pauseResumeController.exportMarkersMetadataJson()
+            proAudioEngine.stop()
+            videoTransportState = VideoRecordTransportState.STOPPED
+            scope.launch {
+                val clipRes = withContext(Dispatchers.IO) {
+                    videoRecorder.stopAndPatchTimecode(metadataJson = markersJson)
+                }
+                videoTransportState = VideoRecordTransportState.IDLE
+                videoMarkerCount = 0
+                if (clipRes != null) {
+                    videoVfrWarning = clipRes.vfrWarningDetected
+                    withContext(Dispatchers.IO) {
+                        videoVaultStore.registerClip(
+                            VideoClipSidecarRecord(
+                                clipId = "vid_${System.currentTimeMillis()}",
+                                displayName = clipRes.masterFile.name,
+                                filePath = clipRes.masterFile.absolutePath,
+                                proxyFilePath = clipRes.proxyFile?.absolutePath,
+                                codecLabel = clipRes.codec.label,
+                                widthPx = clipRes.width,
+                                heightPx = clipRes.height,
+                                fps = clipRes.fps,
+                                bitrateBps = clipRes.bitrateBps,
+                                hdrModeLabel = clipRes.hdrMode.label,
+                                isHdr10Bit = clipRes.hdrMode != VideoHdrMode.SDR_8BIT,
+                                startTimecode = VideoPauseResumeController.formatSimpleTimecode(0L, clipRes.fps, videoConfig.dropFrameTimecode),
+                                durationMs = activeMs,
+                                fileSizeBytes = clipRes.masterFile.length(),
+                                vfrDetected = clipRes.vfrWarningDetected,
+                                reelName = videoConfig.reelName,
+                                markers = markers.map { VideoClipMarkerSidecar(it.timestampMs, it.smpteTimecode, it.label) }
+                            )
+                        )
+                    }
+                    savedToastMessage = "Saved ${clipRes.codec.label} ${clipRes.width}x${clipRes.height} ${clipRes.fps}fps${if (clipRes.tmcdPatched) " + TC" else ""}"
+                } else {
+                    savedToastMessage = "Video recording stopped"
+                }
+            }
+        } else {
+            val videoDir = File(context.filesDir, "videos").apply { mkdirs() }
+            val stamp = System.currentTimeMillis()
+            val ext = videoConfig.container.extension
+            val masterFile = File(videoDir, "EF_VID_$stamp.$ext")
+            val proxyFile = if (videoConfig.enableProxy1080p) File(videoDir, "EF_VID_${stamp}_proxy.mp4") else null
+            pauseResumeController = VideoPauseResumeController(videoConfig.fps, videoConfig.dropFrameTimecode)
+            videoMarkerCount = 0
+            videoVfrWarning = false
+
+            videoRecorder.startRecording(
+                masterOutputFile = masterFile,
+                proxyOutputFile = proxyFile,
+                config = videoConfig,
+                probedCodecs = probedVideoCodecs,
+                onStarted = {
+                    val startNs = System.nanoTime()
+                    pauseResumeController.start(startNs)
+                    proAudioEngine.start(audioConfig, startNs)
+                    videoTransportState = VideoRecordTransportState.RECORDING
+                },
+                onError = { err ->
+                    proAudioEngine.stop()
+                    videoTransportState = VideoRecordTransportState.IDLE
+                    savedToastMessage = err
+                }
+            )
         }
     }
 
@@ -722,6 +842,39 @@ fun EmberfrostViewfinderScreen(
                 )
             }
 
+            // Cinema Video Mode Tally, SMPTE Timecode, Stereo VU/PPM Meters & Pause/Marker HUD
+            if (isVideoMode) {
+                val remSec = BitrateCalculator.estimateRemainingSeconds(
+                    availableBytes = quotaDecision.availableSpaceBytes,
+                    videoBitrateBps = BitrateCalculator.computeBitrateBps(videoConfig)
+                )
+                CinemaVideoOverlayHud(
+                    transportState = videoTransportState,
+                    smpteTimecode = liveSmpteTimecode,
+                    recordingConfig = videoConfig,
+                    audioTelemetry = audioTelemetry,
+                    remainingStorageSec = remSec,
+                    markerCount = videoMarkerCount,
+                    vfrWarning = videoVfrWarning,
+                    logPreviewProfile = monitorState.logPreviewProfile,
+                    desqueeze = monitorState.anamorphicDesqueeze,
+                    onPauseResume = {
+                        if (videoTransportState == VideoRecordTransportState.RECORDING) {
+                            if (pauseResumeController.pause()) videoTransportState = VideoRecordTransportState.PAUSED
+                        } else if (videoTransportState == VideoRecordTransportState.PAUSED) {
+                            if (pauseResumeController.resume()) videoTransportState = VideoRecordTransportState.RECORDING
+                        }
+                    },
+                    onAddMarker = {
+                        val m = pauseResumeController.addMarker()
+                        if (m != null) {
+                            videoMarkerCount = pauseResumeController.getMarkers().size
+                            savedToastMessage = "Marker #${m.index} @ ${m.smpteTimecode}"
+                        }
+                    }
+                )
+            }
+
             // Crisp shutter flash animation
             if (flashAlpha > 0.01f) {
                 Box(
@@ -1073,7 +1226,29 @@ fun EmberfrostViewfinderScreen(
                     }
                 }
 
-                // 6-Mode Capture Carousel
+                // Cinema Video Settings Deck when VIDEO mode & deck expanded
+                if (isVideoMode && showVideoDeck) {
+                    CinemaVideoSettingsDrawer(
+                        config = videoConfig,
+                        audioConfig = audioConfig,
+                        videoControl = telemetry.videoControl,
+                        desqueeze = monitorState.anamorphicDesqueeze,
+                        logPreview = monitorState.logPreviewProfile,
+                        lutMode = monitorState.monitorLutMode,
+                        onUpdateConfig = { videoConfig = it },
+                        onUpdateAudio = {
+                            audioConfig = it
+                            proAudioEngine.setMuted(it.muted)
+                            proAudioEngine.setClipGuardEnabled(it.clipGuardEnabled)
+                        },
+                        onUpdateVideoControl = { vc -> cameraController.updateVideoControl { vc } },
+                        onSelectDesqueeze = { d -> monitorState = monitorState.copy(anamorphicDesqueeze = d) },
+                        onSelectLogPreview = { lp -> monitorState = monitorState.copy(logPreviewProfile = lp) },
+                        onSelectLutMode = { lm -> monitorState = monitorState.copy(monitorLutMode = lm) }
+                    )
+                }
+
+                // 6-Mode Photo + Cinema VIDEO Capture Carousel
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1081,13 +1256,15 @@ fun EmberfrostViewfinderScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
                     EmberfrostCaptureMode.entries.forEach { mode ->
-                        val active = telemetry.captureMode == mode
+                        val active = !isVideoMode && telemetry.captureMode == mode
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.18f) else Color.Transparent)
                                 .clickable {
                                     if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isVideoMode = false
+                                    showVideoDeck = false
                                     cameraController.setCaptureMode(mode)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1109,6 +1286,41 @@ fun EmberfrostViewfinderScreen(
                                         .background(EmberfrostColors.EmberPrimary, CircleShape)
                                 )
                             }
+                        }
+                    }
+
+                    // Dedicated Offline Cinema VIDEO Mode Tab
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isVideoMode) EmberfrostColors.CrimsonClip.copy(alpha = 0.22f) else Color.Transparent)
+                            .clickable {
+                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (isVideoMode) {
+                                    showVideoDeck = !showVideoDeck
+                                } else {
+                                    isVideoMode = true
+                                    showVideoDeck = true
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = if (isVideoMode) "VIDEO ▾" else "VIDEO",
+                            color = if (isVideoMode) EmberfrostColors.CrimsonClip else EmberfrostColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (isVideoMode) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (isVideoMode) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(18.dp)
+                                    .height(2.dp)
+                                    .background(EmberfrostColors.CrimsonClip, CircleShape)
+                            )
                         }
                     }
                 }
@@ -1168,17 +1380,21 @@ fun EmberfrostViewfinderScreen(
                     Spacer(modifier = Modifier.size(54.dp))
                 }
 
-                // Tactile Ember Shutter Button
+                // Tactile Ember Shutter / Cinema REC Button
+                val isRecActive = videoTransportState == VideoRecordTransportState.RECORDING ||
+                    videoTransportState == VideoRecordTransportState.PAUSED
                 Box(
                     modifier = Modifier
                         .size(76.dp)
-                        .clickable { executeShutter() },
+                        .clickable {
+                            if (isVideoMode) toggleVideoRecording() else executeShutter()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     val progress = telemetry.burstProgressFraction
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawCircle(
-                            color = EmberfrostColors.EmberPrimary.copy(alpha = 0.35f),
+                            color = (if (isVideoMode) EmberfrostColors.CrimsonClip else EmberfrostColors.EmberPrimary).copy(alpha = 0.35f),
                             style = Stroke(width = 3.5.dp.toPx())
                         )
                         if (progress != null) {
@@ -1191,22 +1407,25 @@ fun EmberfrostViewfinderScreen(
                             )
                         } else {
                             drawCircle(
-                                color = EmberfrostColors.EmberPrimary,
+                                color = if (isVideoMode) EmberfrostColors.CrimsonClip else EmberfrostColors.EmberPrimary,
                                 style = Stroke(width = 3.dp.toPx())
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
+                            .size(if (isRecActive) 34.dp else 58.dp)
+                            .clip(if (isRecActive) RoundedCornerShape(8.dp) else CircleShape)
                             .background(
-                                if (telemetry.burstProgressFraction != null) EmberfrostColors.EmberPrimary
-                                else Color(0xFFF8FAFC)
+                                when {
+                                    isVideoMode -> EmberfrostColors.CrimsonClip
+                                    telemetry.burstProgressFraction != null -> EmberfrostColors.EmberPrimary
+                                    else -> Color(0xFFF8FAFC)
+                                }
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (selfTimer != SelfTimerMode.OFF) {
+                        if (!isVideoMode && selfTimer != SelfTimerMode.OFF) {
                             Text(
                                 text = selfTimer.label,
                                 color = Color.Black,
