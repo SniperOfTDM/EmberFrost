@@ -235,17 +235,25 @@ object MaxQualityCaptureRequestFactory {
     }
 
     /**
-     * Planckian-locus Kelvin (2000K..10000K) + tint -> Camera2 RggbChannelVector approximation
-     * matching core-native color_calibration.cpp.
+     * Pure JVM-testable Planckian-locus Kelvin (2000K..10000K) + tint -> [R, G_even, G_odd, B] gains
+     * referenced to D65 (6500K -> [1, 1, 1, 1]).
      */
-    fun kelvinToRggbChannelVector(kelvin: Float, tint: Float = 0.0f): RggbChannelVector {
+    fun kelvinToLinearRgbGains(kelvin: Float, tint: Float = 0.0f): FloatArray {
         val k = kelvin.coerceIn(2000f, 10000f)
-        // Smooth physical relative gains referenced to D65 (6500K -> 1.0, 1.0, 1.0, 1.0)
         val norm = (k - 6500f) / 4500f
         val rGain = (1.0 + 0.55 * norm).coerceIn(0.45, 2.5).toFloat()
         val bGain = (1.0 - 0.55 * norm).coerceIn(0.45, 2.5).toFloat()
         val gTint = (2.0.pow(tint.coerceIn(-1f, 1f) * 0.2)).toFloat()
-        return RggbChannelVector(rGain, gTint, gTint, bGain)
+        return floatArrayOf(rGain, gTint, gTint, bGain)
+    }
+
+    /**
+     * Planckian-locus Kelvin (2000K..10000K) + tint -> Camera2 RggbChannelVector approximation
+     * matching core-native color_calibration.cpp.
+     */
+    fun kelvinToRggbChannelVector(kelvin: Float, tint: Float = 0.0f): RggbChannelVector {
+        val gains = kelvinToLinearRgbGains(kelvin, tint)
+        return RggbChannelVector(gains[0], gains[1], gains[2], gains[3])
     }
 
     fun buildMeteringRect(activeArray: Rect, normX: Float, normY: Float, radiusFrac: Float = 0.08f): MeteringRectangle {

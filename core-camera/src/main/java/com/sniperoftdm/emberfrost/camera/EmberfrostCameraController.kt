@@ -3,6 +3,7 @@ package com.sniperoftdm.emberfrost.camera
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -10,9 +11,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
@@ -34,26 +35,33 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 
 data class LiveTelemetryState(
+    val availableLenses: List<LensProfile> = emptyList(),
+    val activeLens: LensProfile? = null,
     val capability: CameraCapabilityReport? = null,
     val syncMode: TimestampSyncMode = TimestampSyncMode.REALTIME_DIRECT,
+    val captureMode: EmberfrostCaptureMode = EmberfrostCaptureMode.HDR_M1,
+    val manualControl: ManualCameraControlState = ManualCameraControlState(),
     val bracketRecipe: BracketRecipe? = null,
+    val histogram: LiveHistogramSnapshot? = null,
     val horizonTilt: HorizonTiltState = HorizonTiltState(0.0, false),
     val lastIso: Int = 100,
     val lastExposureNs: Long = 10_000_000L,
     val lastFocusDistanceDiopters: Float = 0.0f,
+    val lastRollingShutterSkewNs: Long = 20_000_000L,
     val omegaRmsRadPerSec: Double = 0.0,
     val zslSharpness: Double = 0.0,
     val infinityLock: InfinityLockConfig = InfinityLockConfig(),
+    val burstProgressFraction: Float? = null,
     val statusMessage: String = "Idle"
 )
 
 /**
- * P2: Clean-room 3-Surface Camera2 Pipeline & IMU Sync Controller.
+ * P2 + Max-Quality Multi-Lens 3-Surface Camera2 Pipeline & IMU Sync Controller.
  *
  * Surfaces:
- *   1. GLES Preview: SurfaceTexture -> GLES shader -> SurfaceView
+ *   1. GLES Preview: SurfaceTexture -> GLES 3.2 shader -> SurfaceView
  *   2. Live Analyzer: 640x480 YUV_420_888 ImageReader (maxImages = 3, immediate close)
- *   3. Burst Capture: RAW_SENSOR ImageReader (when supported by device hardware)
+ *   3. Burst Capture: RAW_SENSOR ImageReader configured for maximum optical fidelity
  */
 class EmberfrostCameraController(
     private val context: Context
@@ -61,62 +69,120 @@ class EmberfrostCameraController(
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val calibrationStore = LensCalibrationStore(context)
 
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
+    private var previewSurfaceTextureRef: SurfaceTexture? = null
     private var previewSurface: Surface? = null
     private var analyzerReader: ImageReader? = null
     private var rawBurstReader: ImageReader? = null
+
+    private var activeLensProfile: LensProfile? = null
+    private var activeCharacteristics: CameraCharacteristics? = null
+    private var activeArraySize: Rect? = null
 
     private var closedSignal: CompletableDeferred<Unit>? = null
     private val sessionGeneration = AtomicLong(0L)
     private var imuBuffer: ImuSyncBuffer = ImuSyncBuffer(isRealtimeCameraClock = true)
     private var prevAnalyzerY: ByteArray? = null
-    private var latestCapabilities: CameraCapabilityReport? = null
     private var displayRotationDeg: Int = 0
-    private var infinityLockConfig: InfinityLockConfig = InfinityLockConfig()
 
     private val _telemetry = MutableStateFlow(LiveTelemetryState())
     val telemetry: StateFlow<LiveTelemetryState> = _telemetry.asStateFlow()
 
-    var onRawBurstFrameCaptured: ((Image, TotalCaptureResult?) -> Unit)? = null
+    var onRawBurstFrameCaptured: ((Image, ExtractedRawFrameMetadata?, TotalCaptureResult?) -> Unit)? = null
 
-    private val latestResults = object : LinkedHashMap<Long, TotalCaptureResult>(16, 0.75f, false) {
+    private val latestResults = object : LinkedHashMap<Long, TotalCaptureResult>(24, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, TotalCaptureResult>?): Boolean =
-            size > 12
+            size > 20
     }
 
     fun setDisplayRotation(rotationDegrees: Int) {
         displayRotationDeg = rotationDegrees
     }
 
-    fun setInfinityLock(enabled: Boolean, calibratedDiopters: Float = 0.0f) {
-        infinityLockConfig = InfinityLockConfig(enabled, calibratedDiopters)
-        _telemetry.value = _telemetry.value.copy(infinityLock = infinityLockConfig)
+    fun setCaptureMode(mode: EmberfrostCaptureMode) {
+        _telemetry.value = _telemetry.value.copy(
+            captureMode = mode,
+            statusMessage = "${mode.title} (${mode.specId})"
+        )
+    }
+
+    fun updateManualControl(transform: (ManualCameraControlState) -> ManualCameraControlState) {
+        val next = transform(_telemetry.value.manualControl)
+        _telemetry.value = _telemetry.value.copy(
+            manualControl = next,
+            infinityLock = InfinityLockConfig(
+                enabled = next.infinityLockEnabled,
+                calibratedInfinityDiopters = activeLensProfile?.calibratedInfinityDiopters ?: 0.0f
+            )
+        )
         applyRepeatingPreviewRequest()
+    }
+
+    fun setInfinityLock(enabled: Boolean, calibratedDiopters: Float? = null) {
+        val lens = activeLensProfile
+        if (lens != null && calibratedDiopters != null) {
+            calibrationStore.saveInfinityDiopters(lens.cameraId, calibratedDiopters)
+            activeLensProfile = lens.copy(calibratedInfinityDiopters = calibratedDiopters)
+        }
+        updateManualControl { it.copy(infinityLockEnabled = enabled, manualFocusDiopters = null) }
+    }
+
+    fun setTapMetering(normX: Float, normY: Float) {
+        updateManualControl {
+            it.copy(
+                infinityLockEnabled = false,
+                manualFocusDiopters = null,
+                meteringNormalizedX = normX.coerceIn(0.05f, 0.95f),
+                meteringNormalizedY = normY.coerceIn(0.05f, 0.95f)
+            )
+        }
+    }
+
+    fun switchLens(cameraId: String) {
+        val st = previewSurfaceTextureRef ?: return
+        start(st, preferredCameraId = cameraId)
     }
 
     fun getImuBuffer(): ImuSyncBuffer = imuBuffer
 
     @SuppressLint("MissingPermission")
-    fun start(previewSurfaceTexture: SurfaceTexture) {
+    fun start(previewSurfaceTexture: SurfaceTexture, preferredCameraId: String? = null) {
         stop()
+        previewSurfaceTextureRef = previewSurfaceTexture
         val generation = sessionGeneration.incrementAndGet()
 
-        val cap = runCatching { CameraCapabilitiesProbe.probeBackPrimaryCamera(cameraManager) }.getOrNull()
-        if (cap == null) {
+        val lenses = MultiLensRegistry.discoverLenses(cameraManager, calibrationStore)
+        val chosen = preferredCameraId?.let { id -> lenses.firstOrNull { it.cameraId == id } }
+            ?: lenses.firstOrNull { it.role == LensRole.MAIN }
+            ?: lenses.firstOrNull()
+
+        if (chosen == null) {
             _telemetry.value = _telemetry.value.copy(statusMessage = "No camera device available")
             return
         }
-        latestCapabilities = cap
+
+        activeLensProfile = chosen
+        activeCharacteristics = runCatching { cameraManager.getCameraCharacteristics(chosen.cameraId) }.getOrNull()
+        activeArraySize = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+
+        val cap = chosen.capabilities
         imuBuffer = ImuSyncBuffer(isRealtimeCameraClock = cap.isRealtimeTimestamp)
         _telemetry.value = _telemetry.value.copy(
+            availableLenses = lenses,
+            activeLens = chosen,
             capability = cap,
             syncMode = imuBuffer.syncMode,
-            statusMessage = "Opening camera ${cap.cameraId}"
+            infinityLock = InfinityLockConfig(
+                enabled = _telemetry.value.manualControl.infinityLockEnabled,
+                calibratedInfinityDiopters = chosen.calibratedInfinityDiopters
+            ),
+            statusMessage = "Opening ${chosen.zoomLabel} lens (ID ${chosen.cameraId})"
         )
 
         val thread = HandlerThread("EmberfrostCamera2").also { it.start() }
@@ -156,8 +222,12 @@ class EmberfrostCameraController(
                     val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
                     try {
                         val ts = img.timestamp
-                        val meta = synchronized(latestResults) { latestResults[ts] }
-                        onRawBurstFrameCaptured?.invoke(img, meta)
+                        val result = synchronized(latestResults) { latestResults[ts] }
+                        val chars = activeCharacteristics
+                        val extracted = if (result != null && chars != null) {
+                            MaxQualityCaptureRequestFactory.extractRawMetadata(result, chars)
+                        } else null
+                        onRawBurstFrameCaptured?.invoke(img, extracted, result)
                     } finally {
                         img.close()
                     }
@@ -170,7 +240,6 @@ class EmberfrostCameraController(
             cameraManager.openCamera(cap.cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     if (sessionGeneration.get() != generation) {
-                        // stop() or a newer start() already ran before onOpened arrived: close immediately
                         runCatching { camera.close() }
                         return
                     }
@@ -180,24 +249,18 @@ class EmberfrostCameraController(
 
                 override fun onDisconnected(camera: CameraDevice) {
                     runCatching { camera.close() }
-                    if (cameraDevice === camera) {
-                        cameraDevice = null
-                    }
+                    if (cameraDevice === camera) cameraDevice = null
                     _telemetry.value = _telemetry.value.copy(statusMessage = "Camera disconnected")
                 }
 
                 override fun onClosed(camera: CameraDevice) {
-                    if (cameraDevice === camera) {
-                        cameraDevice = null
-                    }
+                    if (cameraDevice === camera) cameraDevice = null
                     closedSignal?.complete(Unit)
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     runCatching { camera.close() }
-                    if (cameraDevice === camera) {
-                        cameraDevice = null
-                    }
+                    if (cameraDevice === camera) cameraDevice = null
                     closedSignal?.complete(Unit)
                     _telemetry.value = _telemetry.value.copy(statusMessage = "Camera error $error")
                 }
@@ -244,7 +307,8 @@ class EmberfrostCameraController(
                         return
                     }
                     captureSession = session
-                    _telemetry.value = _telemetry.value.copy(statusMessage = "Live 60 FPS Preview")
+                    val lensLabel = activeLensProfile?.zoomLabel ?: "1×"
+                    _telemetry.value = _telemetry.value.copy(statusMessage = "$lensLabel Live 60 FPS")
                     applyRepeatingPreviewRequest(generation)
                 }
 
@@ -270,23 +334,27 @@ class EmberfrostCameraController(
         val device = cameraDevice ?: return
         val session = captureSession ?: return
         val prevSurf = previewSurface ?: return
+        val lens = activeLensProfile ?: return
         val handler = cameraHandler ?: return
 
+        val targets = buildList {
+            add(prevSurf)
+            analyzerReader?.surface?.let { add(it) }
+        }
+
         try {
-            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(prevSurf)
-                analyzerReader?.surface?.let { addTarget(it) }
-                if (infinityLockConfig.enabled) {
-                    set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                    set(CaptureRequest.LENS_FOCUS_DISTANCE, infinityLockConfig.calibratedInfinityDiopters)
-                } else {
-                    set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                }
-                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-            }
+            val req = MaxQualityCaptureRequestFactory.buildPreviewRequest(
+                device = device,
+                lens = lens,
+                control = _telemetry.value.manualControl,
+                activeArraySize = activeArraySize,
+                targets = targets,
+                autoBaseExposureNs = _telemetry.value.lastExposureNs,
+                autoBaseIso = _telemetry.value.lastIso
+            )
 
             session.setRepeatingRequest(
-                builder.build(),
+                req,
                 object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
                         session: CameraCaptureSession,
@@ -301,12 +369,16 @@ class EmberfrostCameraController(
                         }
                         val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
                         val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
-                        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: _telemetry.value.lastFocusDistanceDiopters
+                        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+                            ?: _telemetry.value.lastFocusDistanceDiopters
+                        val skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)
+                            ?: _telemetry.value.lastRollingShutterSkewNs
                         _telemetry.value = _telemetry.value.copy(
                             syncMode = imuBuffer.syncMode,
                             lastIso = iso,
                             lastExposureNs = expNs,
-                            lastFocusDistanceDiopters = focus
+                            lastFocusDistanceDiopters = focus,
+                            lastRollingShutterSkewNs = skew
                         )
                     }
                 },
@@ -322,43 +394,86 @@ class EmberfrostCameraController(
     }
 
     /**
-     * Triggers an M1 bracketed RAW burst using the latest Pre-Shutter Bracket Planner recipe.
+     * Triggers a mode-planned max-quality RAW16 burst (M1 HDR, N1 GND, N2 Focus Stack,
+     * N3 Virtual ND, N6 Night Stack, or P4 Pre-Demosaic Bayer Pro).
      */
-    fun triggerBracketedRawBurst() {
-        val device = cameraDevice ?: return
-        val session = captureSession ?: return
-        val rawSurf = rawBurstReader?.surface ?: return
-        val handler = cameraHandler ?: return
-        val recipe = _telemetry.value.bracketRecipe
-        val baseExpNs = _telemetry.value.lastExposureNs.coerceAtLeast(100_000L)
-        val baseIso = _telemetry.value.lastIso.coerceAtLeast(50)
+    fun triggerBracketedRawBurst(): BurstCapturePlan? {
+        val device = cameraDevice ?: return null
+        val session = captureSession ?: return null
+        val rawSurf = rawBurstReader?.surface ?: return null
+        val lens = activeLensProfile ?: return null
+        val handler = cameraHandler ?: return null
 
-        val evOffsets = buildList {
-            if (recipe != null && recipe.evShort < -0.25) add(recipe.evShort)
-            add(0.0)
-            if (recipe != null && recipe.evLong > 0.25) add(recipe.evLong)
-        }
+        val state = _telemetry.value
+        val plan = CaptureModeOrchestrator.planBurst(
+            mode = state.captureMode,
+            baseExposureNs = state.manualControl.manualExposureNs ?: state.lastExposureNs,
+            baseIso = state.manualControl.manualIso ?: state.lastIso,
+            minExposureNs = lens.exposureTimeRangeNs.lower,
+            maxExposureNs = lens.exposureTimeRangeNs.upper,
+            minIso = lens.isoRange.lower,
+            maxIso = lens.isoRange.upper,
+            bracketRecipe = state.bracketRecipe,
+            supportsManualFocus = lens.supportsManualFocus,
+            minFocusDistanceDiopters = lens.capabilities.minimumFocusDistanceDiopters
+        )
 
         try {
-            val requests = evOffsets.map { ev ->
-                device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                    addTarget(rawSurf)
-                    set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-                    val scaledExp = (baseExpNs.toDouble() * Math.pow(2.0, ev)).toLong().coerceIn(50_000L, 1_000_000_000L)
-                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, scaledExp)
-                    set(CaptureRequest.SENSOR_SENSITIVITY, baseIso)
-                    if (infinityLockConfig.enabled) {
-                        set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                        set(CaptureRequest.LENS_FOCUS_DISTANCE, infinityLockConfig.calibratedInfinityDiopters)
-                    }
-                }.build()
+            val requests = plan.directives.map { d ->
+                MaxQualityCaptureRequestFactory.buildRawBurstFrameRequest(
+                    device = device,
+                    lens = lens,
+                    control = state.manualControl,
+                    rawSurface = rawSurf,
+                    overrideExposureNs = d.exposureNs,
+                    overrideIso = d.iso,
+                    overrideFocusDiopters = d.focusDistanceDiopters,
+                    lockAeAwb = d.lockAeAwb,
+                    autoBaseExposureNs = state.lastExposureNs,
+                    autoBaseIso = state.lastIso
+                )
             }
-            session.captureBurst(requests, null, handler)
+
+            val total = requests.size.coerceAtLeast(1)
+            var completed = 0
+            _telemetry.value = state.copy(
+                burstProgressFraction = 0.05f,
+                statusMessage = "Capturing ${plan.mode.shortLabel} ($total frames)..."
+            )
+
+            session.captureBurst(
+                requests,
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        val ts = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                        if (ts != null) {
+                            synchronized(latestResults) { latestResults[ts] = result }
+                        }
+                        completed++
+                        val frac = (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        _telemetry.value = _telemetry.value.copy(
+                            burstProgressFraction = if (completed >= total) null else frac,
+                            statusMessage = if (completed >= total) {
+                                "${plan.mode.shortLabel} burst complete ($total frames)"
+                            } else {
+                                "Capturing ${plan.mode.shortLabel} ($completed/$total)"
+                            }
+                        )
+                    }
+                },
+                handler
+            )
+            return plan
         } catch (e: CameraAccessException) {
-            _telemetry.value = _telemetry.value.copy(statusMessage = "Burst capture failed: ${e.reason}")
+            _telemetry.value = _telemetry.value.copy(burstProgressFraction = null, statusMessage = "Burst failed: ${e.reason}")
         } catch (e: IllegalStateException) {
-            _telemetry.value = _telemetry.value.copy(statusMessage = "Session closed before burst")
+            _telemetry.value = _telemetry.value.copy(burstProgressFraction = null, statusMessage = "Session closed before burst")
         }
+        return null
     }
 
     private fun processAnalyzerImage(image: Image, cap: CameraCapabilityReport) {
@@ -368,6 +483,7 @@ class EmberfrostCameraController(
         val yBytes = extractTightYPlane(plane, w, h)
 
         val hist = PreShutterBracketPlanner.computeHistogramStats(yBytes)
+        val liveHist = LiveHistogramSnapshot.fromYPlane(yBytes, stride = 2)
         val motion = PreShutterBracketPlanner.computeSubjectMotion(yBytes, prevAnalyzerY, w, h)
         val sharp = ZslRingBuffer.computeLaplacianVariance(yBytes, w, h, stride = 4)
         prevAnalyzerY = yBytes
@@ -387,6 +503,7 @@ class EmberfrostCameraController(
 
         _telemetry.value = _telemetry.value.copy(
             bracketRecipe = recipe,
+            histogram = liveHist,
             omegaRmsRadPerSec = omegaRms,
             zslSharpness = sharp
         )
@@ -443,7 +560,6 @@ class EmberfrostCameraController(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun stop() {
-        // Bump generation first so any late onOpened / onConfigured callback closes immediately
         sessionGeneration.incrementAndGet()
         sensorManager.unregisterListener(this)
         runCatching { captureSession?.close() }
@@ -462,9 +578,6 @@ class EmberfrostCameraController(
         prevAnalyzerY = null
     }
 
-    /**
-     * A2 Lifecycle Guard: Suspends until CameraDevice.StateCallback.onClosed has fired.
-     */
     suspend fun awaitCameraClosed() {
         stop()
         closedSignal?.await()

@@ -166,7 +166,7 @@ object CaptureModeOrchestrator {
                 BurstCapturePlan(mode, dirs, referenceIndex = 0, dirs.sumOf { it.exposureNs } / 1_000_000L)
             }
 
-            EmberfrostCaptureMode.NIGHT_STACK_N6 -> {
+            EmberfrostCaptureMode.NIGHT_N6 -> {
                 val k = nightFrameCount.coerceIn(4, 12)
                 val dirs = (0 until k).map { idx ->
                     BurstFrameDirective(idx, 0.0, safeBaseExp, safeBaseIso, lockAeAwb = true)
