@@ -44,6 +44,7 @@ data class DarkroomRenderConfig(
     val lutStrength: Float = 0.0f,
     val lutSize: Int = 33,
     val lutRgba16f: ShortArray? = null,
+    val softProofMode: Int = 0, // 0 = Off, 1 = sRGB, 2 = Display-P3
     val tileSize: Int = TiledGlExecutor.DEFAULT_TILE_SIZE
 ) {
     /**
@@ -371,6 +372,7 @@ class DarkroomGlGraph(
                 GLES32.glUniform1i(GLES32.glGetUniformLocation(lutProg, "uLutTex"), 1)
                 GLES32.glUniform1f(GLES32.glGetUniformLocation(lutProg, "uLutSize"), config.lutSize.toFloat())
                 GLES32.glUniform1f(GLES32.glGetUniformLocation(lutProg, "uLutStrength"), config.lutStrength)
+                GLES32.glUniform1i(GLES32.glGetUniformLocation(lutProg, "uSoftProofMode"), config.softProofMode)
                 TiledGlExecutor.dispatchTiledFragmentPass(width, height, config.tileSize) { drawFullscreenQuad() }
                 finalFbo = outFbo
             }
