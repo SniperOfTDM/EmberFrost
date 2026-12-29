@@ -9,6 +9,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.RggbChannelVector
+import android.os.Build
 import android.view.Surface
 import kotlin.math.pow
 
@@ -35,6 +36,7 @@ data class ManualCameraControlState(
     val aeLocked: Boolean = false,
     val awbLocked: Boolean = false,
     val oisEnabled: Boolean = true,
+    val zoomRatio: Float = 1.0f,
     val meteringNormalizedX: Float? = null,
     val meteringNormalizedY: Float? = null
 )
@@ -92,7 +94,9 @@ object MaxQualityCaptureRequestFactory {
         device: CameraDevice,
         lens: LensProfile,
         control: ManualCameraControlState,
-        rawSurface: Surface,
+        rawSurface: Surface?,
+        jpegSurface: Surface? = null,
+        jpegOrientationDeg: Int = 90,
         overrideExposureNs: Long? = null,
         overrideIso: Int? = null,
         overrideFocusDiopters: Float? = null,
@@ -101,8 +105,15 @@ object MaxQualityCaptureRequestFactory {
         autoBaseIso: Int = 100
     ): CaptureRequest {
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-        builder.addTarget(rawSurface)
-        applyCommonOpticalQualitySettings(builder, lens, control, isRawCapture = true)
+        rawSurface?.let { builder.addTarget(it) }
+        jpegSurface?.let { builder.addTarget(it) }
+        val isPureRaw = rawSurface != null && jpegSurface == null
+        applyCommonOpticalQualitySettings(builder, lens, control, isRawCapture = isPureRaw)
+
+        if (jpegSurface != null) {
+            builder.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+            builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientationDeg)
+        }
 
         val effectiveControl = control.copy(
             manualExposureNs = overrideExposureNs ?: control.manualExposureNs,
@@ -148,6 +159,13 @@ object MaxQualityCaptureRequestFactory {
         }
         if (lens.supportsHighQualityHotPixel) {
             builder.set(CaptureRequest.HOT_PIXEL_MODE, CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val clampedZoom = control.zoomRatio.coerceIn(
+                lens.capabilities.minZoomRatio,
+                lens.capabilities.maxZoomRatio
+            )
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
         }
         if (isRawCapture) {
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)

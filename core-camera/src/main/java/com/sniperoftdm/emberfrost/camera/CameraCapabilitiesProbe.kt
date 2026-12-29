@@ -5,6 +5,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.os.Build
 import android.util.Size
 
 data class CameraCapabilityReport(
@@ -17,19 +18,23 @@ data class CameraCapabilityReport(
     val isRealtimeTimestamp: Boolean,
     val previewSize: Size,
     val analyzerSize: Size,
+    val jpegSize: Size,
     val rawSize: Size?,
     val rawMinFrameDurationNs: Long,
     val rawStallDurationNs: Long,
     val minimumFocusDistanceDiopters: Float,
     val intrinsicCalibration: FloatArray?,
     val focalLengthMm: Float,
-    val sensorPhysicalWidthMm: Float
+    val sensorPhysicalWidthMm: Float,
+    val sensorOrientationDeg: Int = 90,
+    val minZoomRatio: Float = 1.0f,
+    val maxZoomRatio: Float = 1.0f
 )
 
 /**
  * P2: Clean-room Camera2 capability probing.
- * Verifies RAW_SENSOR support, min frame/stall durations, timestamp source,
- * manual focus capability, and intrinsics before configuring any capture session.
+ * Verifies RAW_SENSOR support, full-res JPEG support, min frame/stall durations, timestamp source,
+ * manual focus capability, sensor orientation, zoom ratio range, and intrinsics.
  */
 object CameraCapabilitiesProbe {
 
@@ -57,6 +62,7 @@ object CameraCapabilitiesProbe {
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val previewSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+        val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
         val rawSizes = if (supportsRaw) {
             map?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty()
         } else {
@@ -65,6 +71,7 @@ object CameraCapabilitiesProbe {
 
         val previewSize = chooseBestPreviewSize(previewSizes)
         val analyzerSize = chooseBestAnalyzerSize(yuvSizes)
+        val jpegSize = jpegSizes.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: previewSize
         val rawSize = rawSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
 
         val rawMinDur = if (rawSize != null && map != null) {
@@ -84,6 +91,17 @@ object CameraCapabilitiesProbe {
         val intrinsics = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
         val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.5f
         val physWidth = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 6.4f
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+
+        var minZoom = 1.0f
+        var maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val zr = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            if (zr != null) {
+                minZoom = zr.lower.coerceIn(0.4f, 1.0f)
+                maxZoom = zr.upper.coerceAtLeast(1.0f)
+            }
+        }
 
         return CameraCapabilityReport(
             cameraId = cameraId,
@@ -95,19 +113,30 @@ object CameraCapabilitiesProbe {
             isRealtimeTimestamp = isRealtime,
             previewSize = previewSize,
             analyzerSize = analyzerSize,
+            jpegSize = jpegSize,
             rawSize = rawSize,
             rawMinFrameDurationNs = rawMinDur,
             rawStallDurationNs = rawStallDur,
             minimumFocusDistanceDiopters = minFocus,
             intrinsicCalibration = intrinsics,
             focalLengthMm = focal,
-            sensorPhysicalWidthMm = physWidth
+            sensorPhysicalWidthMm = physWidth,
+            sensorOrientationDeg = sensorOrientation,
+            minZoomRatio = minZoom,
+            maxZoomRatio = maxZoom
         )
     }
 
     private fun chooseBestPreviewSize(sizes: List<Size>): Size {
-        if (sizes.isEmpty()) return Size(1920, 1080)
-        // Prefer 4:3 or 16:9 up to 1920px wide for smooth 60 FPS GLES LUT preview
+        if (sizes.isEmpty()) return Size(1920, 1440)
+        // Prefer crisp 4:3 up to 1920x1440 matching typical 4:3 RAW sensors for WYSIWYG framing
+        val fourThree = sizes.filter {
+            it.width in 1000..1920 && it.height in 750..1500 &&
+                kotlin.math.abs((it.width.toFloat() / it.height.toFloat()) - (4f / 3f)) < 0.08f
+        }
+        if (fourThree.isNotEmpty()) {
+            return fourThree.maxBy { it.width.toLong() * it.height.toLong() }
+        }
         val capped = sizes.filter { it.width <= 1920 && it.height <= 1440 }
         return (capped.ifEmpty { sizes }).maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: Size(1920, 1080)

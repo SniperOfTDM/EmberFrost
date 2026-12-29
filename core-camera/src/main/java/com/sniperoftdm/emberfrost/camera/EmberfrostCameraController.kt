@@ -16,9 +16,11 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.ExifInterface
 import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
@@ -31,12 +33,35 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
+
+data class ZoomStopOption(
+    val label: String,
+    val zoomRatio: Float
+)
+
+data class CapturedBurstArtifact(
+    val jpegBytes: ByteArray?,
+    val dngBytes: ByteArray?,
+    val rawMetadata: ExtractedRawFrameMetadata?,
+    val mode: EmberfrostCaptureMode,
+    val lensProfile: LensProfile,
+    val frameCount: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val exposureTimesNs: List<Long>,
+    val isos: List<Int>,
+    val focusDistancesDiopters: List<Float>,
+    val tiltDeg: Double,
+    val utcEpochMs: Long = System.currentTimeMillis()
+)
 
 data class LiveTelemetryState(
     val availableLenses: List<LensProfile> = emptyList(),
     val activeLens: LensProfile? = null,
+    val zoomStops: List<ZoomStopOption> = emptyList(),
     val capability: CameraCapabilityReport? = null,
     val syncMode: TimestampSyncMode = TimestampSyncMode.REALTIME_DIRECT,
     val captureMode: EmberfrostCaptureMode = EmberfrostCaptureMode.HDR_M1,
@@ -52,16 +77,18 @@ data class LiveTelemetryState(
     val zslSharpness: Double = 0.0,
     val infinityLock: InfinityLockConfig = InfinityLockConfig(),
     val burstProgressFraction: Float? = null,
+    val isRawCaptureActive: Boolean = false,
     val statusMessage: String = "Idle"
 )
 
 /**
- * P2 + Max-Quality Multi-Lens 3-Surface Camera2 Pipeline & IMU Sync Controller.
+ * P2 + Max-Quality Multi-Lens Camera2 Pipeline & End-to-End JPEG + RAW16 DNG Capture Controller.
  *
  * Surfaces:
  *   1. GLES Preview: SurfaceTexture -> GLES 3.2 shader -> SurfaceView
  *   2. Live Analyzer: 640x480 YUV_420_888 ImageReader (maxImages = 3, immediate close)
- *   3. Burst Capture: RAW_SENSOR ImageReader configured for maximum optical fidelity
+ *   3. Still JPEG Capture: Full-res ImageFormat.JPEG ImageReader (always enabled on back + front)
+ *   4. Burst RAW16 Capture: RAW_SENSOR ImageReader (attached on FULL/LEVEL_3 with automatic 3-surface fallback)
  */
 class EmberfrostCameraController(
     private val context: Context
@@ -79,7 +106,9 @@ class EmberfrostCameraController(
     private var previewSurfaceTextureRef: SurfaceTexture? = null
     private var previewSurface: Surface? = null
     private var analyzerReader: ImageReader? = null
+    private var jpegCaptureReader: ImageReader? = null
     private var rawBurstReader: ImageReader? = null
+    private var sessionIncludesRaw: Boolean = false
 
     private var activeLensProfile: LensProfile? = null
     private var activeCharacteristics: CameraCharacteristics? = null
@@ -94,11 +123,35 @@ class EmberfrostCameraController(
     private val _telemetry = MutableStateFlow(LiveTelemetryState())
     val telemetry: StateFlow<LiveTelemetryState> = _telemetry.asStateFlow()
 
+    var onPreviewSizeSelected: ((width: Int, height: Int, sensorOrientationDeg: Int) -> Unit)? = null
     var onRawBurstFrameCaptured: ((Image, ExtractedRawFrameMetadata?, TotalCaptureResult?) -> Unit)? = null
+    var onBurstArtifactCaptured: ((CapturedBurstArtifact) -> Unit)? = null
+
+    private data class PendingBurstAssembly(
+        val mode: EmberfrostCaptureMode,
+        val lens: LensProfile,
+        val expectedFrames: Int,
+        val expectRawDng: Boolean,
+        val tiltDeg: Double,
+        val exposureTimesNs: MutableList<Long> = mutableListOf(),
+        val isos: MutableList<Int> = mutableListOf(),
+        val focusDiopters: MutableList<Float> = mutableListOf(),
+        var jpegBytes: ByteArray? = null,
+        var dngBytes: ByteArray? = null,
+        var rawMetadata: ExtractedRawFrameMetadata? = null,
+        var pendingRawImage: Image? = null,
+        var pendingRawTimestamp: Long = -1L,
+        var matchingRawResult: TotalCaptureResult? = null,
+        var completedFrames: Int = 0,
+        var emitted: Boolean = false
+    )
+
+    private val assemblyLock = Any()
+    private var activeBurst: PendingBurstAssembly? = null
 
     private val latestResults = object : LinkedHashMap<Long, TotalCaptureResult>(24, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, TotalCaptureResult>?): Boolean =
-            size > 20
+            size > 24
     }
 
     fun setDisplayRotation(rotationDegrees: Int) {
@@ -110,6 +163,12 @@ class EmberfrostCameraController(
             captureMode = mode,
             statusMessage = "${mode.title} (${mode.specId})"
         )
+    }
+
+    fun setZoomRatio(ratio: Float) {
+        val cap = activeLensProfile?.capabilities ?: return
+        val clamped = ratio.coerceIn(cap.minZoomRatio, cap.maxZoomRatio)
+        updateManualControl { it.copy(zoomRatio = clamped) }
     }
 
     fun updateManualControl(transform: (ManualCameraControlState) -> ManualCameraControlState) {
@@ -146,6 +205,10 @@ class EmberfrostCameraController(
 
     fun switchLens(cameraId: String) {
         val st = previewSurfaceTextureRef ?: return
+        // Reset zoom ratio cleanly to 1.0x when switching physical/facing camera
+        _telemetry.value = _telemetry.value.copy(
+            manualControl = _telemetry.value.manualControl.copy(zoomRatio = 1.0f)
+        )
         start(st, preferredCameraId = cameraId)
     }
 
@@ -172,18 +235,23 @@ class EmberfrostCameraController(
         activeArraySize = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
 
         val cap = chosen.capabilities
+        val zoomStops = buildZoomStops(chosen)
         imuBuffer = ImuSyncBuffer(isRealtimeCameraClock = cap.isRealtimeTimestamp)
         _telemetry.value = _telemetry.value.copy(
             availableLenses = lenses,
             activeLens = chosen,
+            zoomStops = zoomStops,
             capability = cap,
             syncMode = imuBuffer.syncMode,
             infinityLock = InfinityLockConfig(
                 enabled = _telemetry.value.manualControl.infinityLockEnabled,
                 calibratedInfinityDiopters = chosen.calibratedInfinityDiopters
             ),
+            isRawCaptureActive = false,
             statusMessage = "Opening ${chosen.zoomLabel} lens (ID ${chosen.cameraId})"
         )
+
+        onPreviewSizeSelected?.invoke(cap.previewSize.width, cap.previewSize.height, cap.sensorOrientationDeg)
 
         val thread = HandlerThread("EmberfrostCamera2").also { it.start() }
         val handler = Handler(thread.looper)
@@ -199,7 +267,7 @@ class EmberfrostCameraController(
             cap.analyzerSize.width,
             cap.analyzerSize.height,
             ImageFormat.YUV_420_888,
-            3 // Strictly maxImages = 3 with immediate close
+            3
         ).apply {
             setOnImageAvailableListener({ reader ->
                 val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -211,26 +279,36 @@ class EmberfrostCameraController(
             }, handler)
         }
 
+        // Full-res JPEG still capture reader (ALWAYS available on back & front cameras!)
+        jpegCaptureReader = ImageReader.newInstance(
+            cap.jpegSize.width,
+            cap.jpegSize.height,
+            ImageFormat.JPEG,
+            4
+        ).apply {
+            setOnImageAvailableListener({ reader ->
+                val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    handleCapturedJpegBytes(bytes)
+                } finally {
+                    img.close()
+                }
+            }, handler)
+        }
+
         if (cap.supportsThreeSurfaceRawSession && cap.rawSize != null) {
             rawBurstReader = ImageReader.newInstance(
                 cap.rawSize.width,
                 cap.rawSize.height,
                 ImageFormat.RAW_SENSOR,
-                8
+                6
             ).apply {
                 setOnImageAvailableListener({ reader ->
                     val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
-                    try {
-                        val ts = img.timestamp
-                        val result = synchronized(latestResults) { latestResults[ts] }
-                        val chars = activeCharacteristics
-                        val extracted = if (result != null && chars != null) {
-                            MaxQualityCaptureRequestFactory.extractRawMetadata(result, chars)
-                        } else null
-                        onRawBurstFrameCaptured?.invoke(img, extracted, result)
-                    } finally {
-                        img.close()
-                    }
+                    handleCapturedRawImage(img)
                 }, handler)
             }
         }
@@ -244,7 +322,8 @@ class EmberfrostCameraController(
                         return
                     }
                     cameraDevice = camera
-                    createThreeSurfaceSession(camera, handler, generation)
+                    val tryRaw = rawBurstReader != null
+                    createCaptureSessionWithFallback(camera, handler, generation, includeRaw = tryRaw)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -274,13 +353,36 @@ class EmberfrostCameraController(
         }
     }
 
+    private fun buildZoomStops(lens: LensProfile): List<ZoomStopOption> {
+        if (lens.lensFacing == CameraCharacteristics.LENS_FACING_FRONT) return emptyList()
+        val cap = lens.capabilities
+        val stops = mutableListOf<ZoomStopOption>()
+        if (cap.minZoomRatio <= 0.72f) {
+            val label = "%.1f×".format(cap.minZoomRatio).replace(".0×", "×")
+            stops.add(ZoomStopOption(label, cap.minZoomRatio))
+        }
+        stops.add(ZoomStopOption("1×", 1.0f))
+        if (cap.maxZoomRatio >= 2.0f) {
+            stops.add(ZoomStopOption("2×", 2.0f))
+        }
+        if (cap.maxZoomRatio >= 5.0f) {
+            stops.add(ZoomStopOption("3×", 3.0f))
+        }
+        return stops
+    }
+
     private fun handleCameraStartFailure(message: String) {
         closedSignal?.complete(Unit)
         stop()
         _telemetry.value = _telemetry.value.copy(statusMessage = message)
     }
 
-    private fun createThreeSurfaceSession(camera: CameraDevice, handler: Handler, generation: Long) {
+    private fun createCaptureSessionWithFallback(
+        camera: CameraDevice,
+        handler: Handler,
+        generation: Long,
+        includeRaw: Boolean
+    ) {
         if (sessionGeneration.get() != generation) {
             runCatching { camera.close() }
             return
@@ -288,7 +390,10 @@ class EmberfrostCameraController(
         val surfaces = mutableListOf<Surface>()
         previewSurface?.let { surfaces.add(it) }
         analyzerReader?.surface?.let { surfaces.add(it) }
-        rawBurstReader?.surface?.let { surfaces.add(it) }
+        jpegCaptureReader?.surface?.let { surfaces.add(it) }
+        if (includeRaw) {
+            rawBurstReader?.surface?.let { surfaces.add(it) }
+        }
         if (surfaces.isEmpty()) {
             _telemetry.value = _telemetry.value.copy(statusMessage = "No valid output surfaces")
             return
@@ -307,14 +412,24 @@ class EmberfrostCameraController(
                         return
                     }
                     captureSession = session
+                    sessionIncludesRaw = includeRaw && rawBurstReader != null
                     val lensLabel = activeLensProfile?.zoomLabel ?: "1×"
-                    _telemetry.value = _telemetry.value.copy(statusMessage = "$lensLabel Live 60 FPS")
+                    val fmtTag = if (sessionIncludesRaw) "RAW16+JPEG" else "JPEG"
+                    _telemetry.value = _telemetry.value.copy(
+                        isRawCaptureActive = sessionIncludesRaw,
+                        statusMessage = "$lensLabel Live · $fmtTag Ready"
+                    )
                     applyRepeatingPreviewRequest(generation)
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
                     runCatching { session.close() }
-                    _telemetry.value = _telemetry.value.copy(statusMessage = "Session configure failed")
+                    if (includeRaw) {
+                        // Graceful automatic fallback to 3-surface Preview + Analyzer + Full-Res JPEG
+                        createCaptureSessionWithFallback(camera, handler, generation, includeRaw = false)
+                    } else {
+                        _telemetry.value = _telemetry.value.copy(statusMessage = "Session configure failed")
+                    }
                 }
             }
         )
@@ -325,7 +440,11 @@ class EmberfrostCameraController(
         } catch (e: IllegalStateException) {
             _telemetry.value = _telemetry.value.copy(statusMessage = "Camera closed during session setup")
         } catch (e: IllegalArgumentException) {
-            _telemetry.value = _telemetry.value.copy(statusMessage = "Unsupported surface configuration")
+            if (includeRaw) {
+                createCaptureSessionWithFallback(camera, handler, generation, includeRaw = false)
+            } else {
+                _telemetry.value = _telemetry.value.copy(statusMessage = "Unsupported surface configuration")
+            }
         }
     }
 
@@ -393,14 +512,32 @@ class EmberfrostCameraController(
         }
     }
 
+    private fun computeJpegOrientationDeg(lens: LensProfile): Int {
+        val sensorOrientation = lens.capabilities.sensorOrientationDeg
+        return if (lens.lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+            (sensorOrientation + displayRotationDeg) % 360
+        } else {
+            (sensorOrientation - displayRotationDeg + 360) % 360
+        }
+    }
+
+    private fun exifOrientationFromDegrees(deg: Int): Int = when (((deg % 360) + 360) % 360) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
+    }
+
     /**
-     * Triggers a mode-planned max-quality RAW16 burst (M1 HDR, N1 GND, N2 Focus Stack,
-     * N3 Virtual ND, N6 Night Stack, or P4 Pre-Demosaic Bayer Pro).
+     * Triggers an end-to-end JPEG + optional RAW16 DNG capture across ALL 6 modes and ALL lenses
+     * (Back 0.6x/1x/2x + Front Selfie), delivering a complete CapturedBurstArtifact to persist
+     * into ScenePacketStore & Android MediaStore (DCIM/EmberFrost).
      */
     fun triggerBracketedRawBurst(): BurstCapturePlan? {
         val device = cameraDevice ?: return null
         val session = captureSession ?: return null
-        val rawSurf = rawBurstReader?.surface ?: return null
+        val jpegSurf = jpegCaptureReader?.surface ?: return null
+        val rawSurf = if (sessionIncludesRaw) rawBurstReader?.surface else null
         val lens = activeLensProfile ?: return null
         val handler = cameraHandler ?: return null
 
@@ -418,31 +555,64 @@ class EmberfrostCameraController(
             minFocusDistanceDiopters = lens.capabilities.minimumFocusDistanceDiopters
         )
 
+        val jpegOrient = computeJpegOrientationDeg(lens)
+
+        // Release any stale pending RAW image from an interrupted previous burst
+        synchronized(assemblyLock) {
+            runCatching { activeBurst?.pendingRawImage?.close() }
+            activeBurst = PendingBurstAssembly(
+                mode = plan.mode,
+                lens = lens,
+                expectedFrames = plan.directives.size.coerceAtLeast(1),
+                expectRawDng = rawSurf != null,
+                tiltDeg = state.horizonTilt.rollDeg
+            )
+        }
+
         try {
-            val requests = plan.directives.map { d ->
+            val requests = plan.directives.mapIndexed { idx, d ->
+                val isRefFrame = (idx == plan.referenceIndex)
+                // Always target JPEG on reference frame for guaranteed crisp full-res output;
+                // target RAW16 on all frames (or reference frame) when RAW session is active
+                val frameJpegSurf = if (isRefFrame) jpegSurf else null
+                val frameRawSurf = rawSurf
+                // If neither would be set (non-RAW lens on non-ref frame), capture JPEG on ref only
+                val finalJpegSurf = frameJpegSurf ?: if (frameRawSurf == null && idx == 0) jpegSurf else null
                 MaxQualityCaptureRequestFactory.buildRawBurstFrameRequest(
                     device = device,
                     lens = lens,
                     control = state.manualControl,
-                    rawSurface = rawSurf,
-                    overrideExposureNs = d.exposureNs,
-                    overrideIso = d.iso,
+                    rawSurface = frameRawSurf,
+                    jpegSurface = finalJpegSurf,
+                    jpegOrientationDeg = jpegOrient,
+                    overrideExposureNs = if (rawSurf != null) d.exposureNs else null,
+                    overrideIso = if (rawSurf != null) d.iso else null,
                     overrideFocusDiopters = d.focusDistanceDiopters,
                     lockAeAwb = d.lockAeAwb,
                     autoBaseExposureNs = state.lastExposureNs,
                     autoBaseIso = state.lastIso
                 )
+            }.filter { true }
+
+            // On non-RAW lenses (e.g., Front camera), issue a clean single high-quality reference shot
+            val executableRequests = if (rawSurf == null) {
+                listOf(requests[plan.referenceIndex.coerceIn(requests.indices)])
+            } else {
+                requests
             }
 
-            val total = requests.size.coerceAtLeast(1)
-            var completed = 0
+            synchronized(assemblyLock) {
+                activeBurst = activeBurst?.copy(expectedFrames = executableRequests.size)
+            }
+
+            val total = executableRequests.size.coerceAtLeast(1)
             _telemetry.value = state.copy(
-                burstProgressFraction = 0.05f,
-                statusMessage = "Capturing ${plan.mode.shortLabel} ($total frames)..."
+                burstProgressFraction = 0.08f,
+                statusMessage = "Capturing ${plan.mode.shortLabel} ($total ${if (total == 1) "frame" else "frames"})..."
             )
 
             session.captureBurst(
-                requests,
+                executableRequests,
                 object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
                         session: CameraCaptureSession,
@@ -453,28 +623,159 @@ class EmberfrostCameraController(
                         if (ts != null) {
                             synchronized(latestResults) { latestResults[ts] = result }
                         }
-                        completed++
-                        val frac = (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                        _telemetry.value = _telemetry.value.copy(
-                            burstProgressFraction = if (completed >= total) null else frac,
-                            statusMessage = if (completed >= total) {
-                                "${plan.mode.shortLabel} burst complete ($total frames)"
-                            } else {
-                                "Capturing ${plan.mode.shortLabel} ($completed/$total)"
-                            }
-                        )
+                        handleBurstCaptureResult(result)
                     }
                 },
                 handler
             )
+
+            // Safety timeout: if RAW DNG lags beyond 1.5s, emit JPEG artifact cleanly so shutter never hangs
+            handler.postDelayed({ finalizePendingBurstIfReady(forceEmit = true) }, 1600L)
             return plan
         } catch (e: CameraAccessException) {
-            _telemetry.value = _telemetry.value.copy(burstProgressFraction = null, statusMessage = "Burst failed: ${e.reason}")
+            _telemetry.value = _telemetry.value.copy(burstProgressFraction = null, statusMessage = "Capture failed: ${e.reason}")
         } catch (e: IllegalStateException) {
-            _telemetry.value = _telemetry.value.copy(burstProgressFraction = null, statusMessage = "Session closed before burst")
+            _telemetry.value = _telemetry.value.copy(burstProgressFraction = null, statusMessage = "Camera session closed")
         }
         return null
     }
+
+    private fun handleCapturedJpegBytes(bytes: ByteArray) {
+        synchronized(assemblyLock) {
+            val burst = activeBurst ?: return
+            burst.jpegBytes = bytes
+        }
+        finalizePendingBurstIfReady(forceEmit = false)
+    }
+
+    private fun handleCapturedRawImage(img: Image) {
+        val ts = img.timestamp
+        var keepImageOpen = false
+        synchronized(assemblyLock) {
+            val burst = activeBurst
+            val result = synchronized(latestResults) { latestResults[ts] }
+            val chars = activeCharacteristics
+
+            if (result != null && chars != null) {
+                val extracted = MaxQualityCaptureRequestFactory.extractRawMetadata(result, chars)
+                onRawBurstFrameCaptured?.invoke(img, extracted, result)
+                if (burst != null && burst.dngBytes == null) {
+                    burst.rawMetadata = extracted
+                    burst.dngBytes = encodeDngSafely(chars, result, img, burst.lens)
+                }
+            } else if (burst != null && burst.dngBytes == null && burst.pendingRawImage == null) {
+                // Image arrived slightly before TotalCaptureResult: hold this single frame until result arrives
+                burst.pendingRawImage = img
+                burst.pendingRawTimestamp = ts
+                keepImageOpen = true
+            }
+        }
+        if (!keepImageOpen) {
+            runCatching { img.close() }
+        }
+        finalizePendingBurstIfReady(forceEmit = false)
+    }
+
+    private fun handleBurstCaptureResult(result: TotalCaptureResult) {
+        val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
+        val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
+        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
+        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
+
+        var completedNow = 0
+        var totalExpected = 1
+        var modeLabel = "HDR"
+
+        synchronized(assemblyLock) {
+            val burst = activeBurst ?: return
+            burst.completedFrames++
+            burst.exposureTimesNs.add(exp)
+            burst.isos.add(iso)
+            burst.focusDiopters.add(focus)
+            completedNow = burst.completedFrames
+            totalExpected = burst.expectedFrames
+            modeLabel = burst.mode.shortLabel
+
+            val chars = activeCharacteristics
+            val heldImg = burst.pendingRawImage
+            if (heldImg != null && chars != null && (burst.pendingRawTimestamp == ts || burst.dngBytes == null)) {
+                val extracted = MaxQualityCaptureRequestFactory.extractRawMetadata(result, chars)
+                onRawBurstFrameCaptured?.invoke(heldImg, extracted, result)
+                burst.rawMetadata = extracted
+                burst.dngBytes = encodeDngSafely(chars, result, heldImg, burst.lens)
+                runCatching { heldImg.close() }
+                burst.pendingRawImage = null
+            }
+        }
+
+        val frac = (completedNow.toFloat() / totalExpected.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        _telemetry.value = _telemetry.value.copy(
+            burstProgressFraction = if (completedNow >= totalExpected) null else frac,
+            statusMessage = if (completedNow >= totalExpected) {
+                "Saving $modeLabel photo..."
+            } else {
+                "Capturing $modeLabel ($completedNow/$totalExpected)..."
+            }
+        )
+        finalizePendingBurstIfReady(forceEmit = false)
+    }
+
+    private fun finalizePendingBurstIfReady(forceEmit: Boolean) {
+        val artifactToEmit: CapturedBurstArtifact? = synchronized(assemblyLock) {
+            val burst = activeBurst ?: return
+            if (burst.emitted) return
+
+            val haveJpeg = burst.jpegBytes != null
+            val haveDngOrNotNeeded = !burst.expectRawDng || burst.dngBytes != null
+            val doneFrames = burst.completedFrames >= burst.expectedFrames
+
+            val ready = (haveJpeg && haveDngOrNotNeeded && doneFrames) || (forceEmit && (haveJpeg || burst.dngBytes != null))
+            if (!ready) return
+
+            burst.emitted = true
+            runCatching { burst.pendingRawImage?.close() }
+            burst.pendingRawImage = null
+
+            val cap = burst.lens.capabilities
+            CapturedBurstArtifact(
+                jpegBytes = burst.jpegBytes,
+                dngBytes = burst.dngBytes,
+                rawMetadata = burst.rawMetadata,
+                mode = burst.mode,
+                lensProfile = burst.lens,
+                frameCount = burst.completedFrames.coerceAtLeast(1),
+                widthPx = cap.jpegSize.width,
+                heightPx = cap.jpegSize.height,
+                exposureTimesNs = burst.exposureTimesNs.ifEmpty { listOf(_telemetry.value.lastExposureNs) },
+                isos = burst.isos.ifEmpty { listOf(_telemetry.value.lastIso) },
+                focusDistancesDiopters = burst.focusDiopters.ifEmpty { listOf(0f) },
+                tiltDeg = burst.tiltDeg
+            )
+        }
+
+        if (artifactToEmit != null) {
+            _telemetry.value = _telemetry.value.copy(
+                burstProgressFraction = null,
+                statusMessage = "${artifactToEmit.lensProfile.zoomLabel} Live · ${if (sessionIncludesRaw) "RAW16+JPG" else "JPEG"} Ready"
+            )
+            onBurstArtifactCaptured?.invoke(artifactToEmit)
+        }
+    }
+
+    private fun encodeDngSafely(
+        chars: CameraCharacteristics,
+        result: TotalCaptureResult,
+        rawImage: Image,
+        lens: LensProfile
+    ): ByteArray? = runCatching {
+        val out = ByteArrayOutputStream(8 * 1024 * 1024)
+        DngCreator(chars, result).use { creator ->
+            creator.setOrientation(exifOrientationFromDegrees(computeJpegOrientationDeg(lens)))
+            creator.setDescription("EmberFrost Offline Computational RAW16")
+            creator.writeImage(out, rawImage)
+        }
+        out.toByteArray()
+    }.getOrNull()
 
     private fun processAnalyzerImage(image: Image, cap: CameraCapabilityReport) {
         val plane = image.planes[0]
@@ -562,16 +863,23 @@ class EmberfrostCameraController(
     fun stop() {
         sessionGeneration.incrementAndGet()
         sensorManager.unregisterListener(this)
+        synchronized(assemblyLock) {
+            runCatching { activeBurst?.pendingRawImage?.close() }
+            activeBurst = null
+        }
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
         cameraDevice = null
         runCatching { analyzerReader?.close() }
         analyzerReader = null
+        runCatching { jpegCaptureReader?.close() }
+        jpegCaptureReader = null
         runCatching { rawBurstReader?.close() }
         rawBurstReader = null
         runCatching { previewSurface?.release() }
         previewSurface = null
+        sessionIncludesRaw = false
         cameraThread?.quitSafely()
         cameraThread = null
         cameraHandler = null
