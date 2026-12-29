@@ -5,6 +5,7 @@
 #include "alignment/rolling_shutter.hpp"
 #include "alignment/tile_aligner.hpp"
 #include "bayer/bayer_kernel_merge.hpp"
+#include "bayer/dark_frame_sub.hpp"
 #include "bayer/hot_pixel_filter.hpp"
 #include "bayer/malvar_demosaic.hpp"
 #include "color/color_calibration.hpp"
@@ -337,6 +338,50 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_suppressBayerHotPixe
     cfg.ratio_threshold = ratioThreshold;
 
     return make_float_array(env, emberfrost::suppress_bayer_hot_pixels(cfa.data(), cfg));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_subtractMatchedDarkFrame(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray lightCfa,
+    jfloatArray darkCfa,
+    jint width,
+    jint height,
+    jint bayerPattern,
+    jint lightIso,
+    jint darkIso,
+    jlong lightExposureNs,
+    jlong darkExposureNs,
+    jfloat lightTempC,
+    jfloat darkTempC,
+    jintArray outStatus
+) {
+    if (lightCfa == nullptr || darkCfa == nullptr) return nullptr;
+    if (!validate_image_buffer(width, height, 1, env->GetArrayLength(lightCfa)) ||
+        !validate_image_buffer(width, height, 1, env->GetArrayLength(darkCfa))) {
+        return nullptr;
+    }
+    std::vector<float> light_vec, dark_vec;
+    if (!copy_jfloat_array(env, lightCfa, light_vec) || !copy_jfloat_array(env, darkCfa, dark_vec)) {
+        return nullptr;
+    }
+
+    emberfrost::DarkFrameMetadata lm{width, height, lightIso, static_cast<int64_t>(lightExposureNs), lightTempC};
+    emberfrost::DarkFrameMetadata dm{width, height, darkIso, static_cast<int64_t>(darkExposureNs), darkTempC};
+    emberfrost::DarkFrameCalibrationConfig cfg;
+    cfg.pattern = decode_bayer_pattern(bayerPattern);
+
+    const auto res = emberfrost::subtract_dark_frame_bayer(light_vec.data(), dark_vec.data(), lm, dm, cfg);
+    if (outStatus != nullptr && env->GetArrayLength(outStatus) >= 1) {
+        const jint status_code = static_cast<jint>(res.status);
+        env->SetIntArrayRegion(outStatus, 0, 1, &status_code);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (res.status != emberfrost::DarkFrameMatchStatus::MATCHED) {
+        return nullptr;
+    }
+    return make_float_array(env, res.calibrated_cfa);
 }
 
 JNIEXPORT jfloatArray JNICALL

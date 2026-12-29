@@ -77,6 +77,26 @@ object EmberfrostNative {
         ratioThreshold: Float = 2.5f
     ): FloatArray?
 
+    /**
+     * Subtracts a physically matched dark frame (identical ISO, +/- 1 frame exposure tolerance,
+     * < 3.0 C temperature delta) and suppresses residual hot pixels via 3x3 same-Bayer median.
+     * outStatus[0]: 0=MATCHED, 1=ISO_MISMATCH, 2=EXPOSURE_MISMATCH, 3=TEMP_MISMATCH, 4=DIM_MISMATCH.
+     */
+    external fun subtractMatchedDarkFrame(
+        lightCfa: FloatArray,
+        darkCfa: FloatArray,
+        width: Int,
+        height: Int,
+        bayerPattern: Int,
+        lightIso: Int,
+        darkIso: Int,
+        lightExposureNs: Long,
+        darkExposureNs: Long,
+        lightTempC: Float,
+        darkTempC: Float,
+        outStatus: IntArray
+    ): FloatArray?
+
     external fun demosaicMalvarHeCutler(
         linearCfa: FloatArray,
         width: Int,

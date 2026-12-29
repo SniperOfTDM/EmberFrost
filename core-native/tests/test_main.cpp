@@ -3,6 +3,7 @@
 #include "alignment/rolling_shutter.hpp"
 #include "alignment/tile_aligner.hpp"
 #include "bayer/bayer_kernel_merge.hpp"
+#include "bayer/dark_frame_sub.hpp"
 #include "bayer/hot_pixel_filter.hpp"
 #include "bayer/malvar_demosaic.hpp"
 #include "color/color_calibration.hpp"
@@ -646,6 +647,51 @@ void test_color_calibration_and_lateral_ca() {
     std::cout << "[PASS] test_color_calibration_and_lateral_ca\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 13: Long-Exposure Dark-Frame Matching Gate & 3x3 Bayer Hot-Pixel Median
+// ---------------------------------------------------------------------------
+void test_dark_frame_subtraction_and_matching() {
+    const int w = 16, h = 16;
+    std::vector<float> light(static_cast<size_t>(w) * h, 0.25f);
+    std::vector<float> dark(static_cast<size_t>(w) * h, 0.05f);
+
+    // Fixed thermal amp-glow pixel present in both light & dark
+    light[4u * w + 4u] = 0.65f;
+    dark[4u * w + 4u] = 0.45f;
+    // Residual cosmic/hot spike only in light frame at (8, 8)
+    light[8u * w + 8u] = 0.95f;
+
+    DarkFrameMetadata lm{w, h, 800, 15'000'000'000LL, 32.0f};
+    DarkFrameMetadata dm_ok{w, h, 800, 15'010'000'000LL, 34.2f};
+
+    auto res = subtract_dark_frame_bayer(light.data(), dark.data(), lm, dm_ok);
+    check_true("dark_match_ok", res.status == DarkFrameMatchStatus::MATCHED);
+    check_near("dark_amp_glow_removed", res.calibrated_cfa[4u * w + 4u], 0.20, 1e-5);
+    check_near("dark_residual_hot_suppressed", res.calibrated_cfa[8u * w + 8u], 0.20, 1e-5);
+    check_true("dark_hot_count_positive", res.suppressed_hot_pixels >= 1);
+
+    // Reject ISO mismatch
+    DarkFrameMetadata dm_iso = dm_ok;
+    dm_iso.iso = 1600;
+    auto res_iso = subtract_dark_frame_bayer(light.data(), dark.data(), lm, dm_iso);
+    check_true("dark_reject_iso", res_iso.status == DarkFrameMatchStatus::ISO_MISMATCH);
+    check_true("dark_reject_iso_empty", res_iso.calibrated_cfa.empty());
+
+    // Reject exposure mismatch (> 1 frame tolerance)
+    DarkFrameMetadata dm_exp = dm_ok;
+    dm_exp.exposure_time_ns = 14'000'000'000LL;
+    auto res_exp = subtract_dark_frame_bayer(light.data(), dark.data(), lm, dm_exp);
+    check_true("dark_reject_exp", res_exp.status == DarkFrameMatchStatus::EXPOSURE_MISMATCH);
+
+    // Reject temperature delta >= 3.0 C
+    DarkFrameMetadata dm_temp = dm_ok;
+    dm_temp.temperature_c = 35.5f;
+    auto res_temp = subtract_dark_frame_bayer(light.data(), dark.data(), lm, dm_temp);
+    check_true("dark_reject_temp", res_temp.status == DarkFrameMatchStatus::TEMPERATURE_MISMATCH);
+
+    std::cout << "[PASS] test_dark_frame_subtraction_and_matching\n";
+}
+
 } // namespace
 
 int main() {
@@ -661,6 +707,7 @@ int main() {
     test_n3_virtual_nd_and_peak_splash();
     test_bayer_hot_pixel_filter();
     test_color_calibration_and_lateral_ca();
+    test_dark_frame_subtraction_and_matching();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";
