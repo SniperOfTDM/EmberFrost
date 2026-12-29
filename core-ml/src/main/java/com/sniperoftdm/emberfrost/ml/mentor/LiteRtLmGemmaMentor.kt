@@ -6,6 +6,7 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.sniperoftdm.emberfrost.ml.registry.ModelResolveResult
 import com.sniperoftdm.emberfrost.ml.registry.ModelRole
@@ -60,6 +61,7 @@ class LiteRtLmGemmaMentor(
         }
     }
 
+    @OptIn(ExperimentalApi::class)
     override fun streamCritique(
         downscaledJpegBytes: ByteArray,
         telemetry: MentorTelemetryPayload,
