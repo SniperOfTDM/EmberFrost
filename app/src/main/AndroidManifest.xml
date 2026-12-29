@@ -27,5 +27,12 @@
             </intent-filter>
         </activity>
 
+        <!-- A2: Isolated :darkroom process for serialized camera-closed render & ML queue -->
+        <service
+            android:name="com.sniperoftdm.emberfrost.storage.darkroom.DarkroomForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:process=":darkroom" />
+
     </application>
 </manifest>
