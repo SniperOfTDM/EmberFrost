@@ -28,8 +28,38 @@ data class CameraCapabilityReport(
     val sensorPhysicalWidthMm: Float,
     val sensorOrientationDeg: Int = 90,
     val minZoomRatio: Float = 1.0f,
-    val maxZoomRatio: Float = 1.0f
-)
+    val maxZoomRatio: Float = 1.0f,
+    val sensorPhysicalHeightMm: Float = 4.8f,
+    val pixelArrayWidth: Int = 4000,
+    val pixelArrayHeight: Int = 3000,
+    val availableFocalLengthsMm: FloatArray = floatArrayOf(focalLengthMm),
+    val availableApertures: FloatArray = floatArrayOf(1.8f),
+    val availableTargetFpsRanges: List<Pair<Int, Int>> = listOf(15 to 30, 30 to 30),
+    val availableAeModes: IntArray = IntArray(0),
+    val availableAfModes: IntArray = IntArray(0),
+    val availableVideoStabilizationModes: IntArray = IntArray(0),
+    val exposureTimeRangeNs: Pair<Long, Long> = 100_000L to 30_000_000_000L,
+    val maxFrameDurationNs: Long = 30_000_000_000L,
+    val colorCorrectionTransform3x3: FloatArray? = null
+) {
+    /**
+     * Hardware-probed maximum single long-exposure duration capped at 60 s.
+     * Never assumes 60 s on sensors whose SENSOR_INFO_EXPOSURE_TIME_RANGE or
+     * SENSOR_INFO_MAX_FRAME_DURATION ceiling is lower.
+     */
+    val maxLongExposureNs: Long
+        get() = minOf(
+            60_000_000_000L,
+            exposureTimeRangeNs.second.coerceAtLeast(1_000_000L),
+            maxFrameDurationNs.coerceAtLeast(1_000_000L)
+        )
+
+    /** Physical pixel pitch in micrometers derived from physical sensor size & pixel array. */
+    val pixelPitchMicrons: Float
+        get() = if (pixelArrayWidth > 0 && sensorPhysicalWidthMm > 0f) {
+            (sensorPhysicalWidthMm * 1000f) / pixelArrayWidth.toFloat()
+        } else 1.6f
+}
 
 /**
  * P2: Clean-room Camera2 capability probing.
@@ -89,9 +119,28 @@ object CameraCapabilitiesProbe {
 
         val minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val intrinsics = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
-        val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.5f
-        val physWidth = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 6.4f
+        val availableFocals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) ?: floatArrayOf(4.5f)
+        val focal = availableFocals.firstOrNull() ?: 4.5f
+        val availableApertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES) ?: floatArrayOf(1.8f)
+        val physSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val physWidth = physSize?.width ?: 6.4f
+        val physHeight = physSize?.height ?: 4.8f
+        val pixelArray = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val pixelArrayW = pixelArray?.width ?: jpegSize.width
+        val pixelArrayH = pixelArray?.height ?: jpegSize.height
         val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { it.lower to it.upper }
+            .orEmpty()
+        val aeModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES) ?: IntArray(0)
+        val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
+        val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
+        val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val expRangePair = if (expRange != null) expRange.lower to expRange.upper else (100_000L to 30_000_000_000L)
+        val maxFrameDur = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: expRangePair.second
+        val ccmMatrix = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.let { csm ->
+            FloatArray(9) { idx -> csm.getElement(idx % 3, idx / 3).toFloat() }
+        }
 
         var minZoom = 1.0f
         var maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
@@ -123,7 +172,19 @@ object CameraCapabilitiesProbe {
             sensorPhysicalWidthMm = physWidth,
             sensorOrientationDeg = sensorOrientation,
             minZoomRatio = minZoom,
-            maxZoomRatio = maxZoom
+            maxZoomRatio = maxZoom,
+            sensorPhysicalHeightMm = physHeight,
+            pixelArrayWidth = pixelArrayW,
+            pixelArrayHeight = pixelArrayH,
+            availableFocalLengthsMm = availableFocals,
+            availableApertures = availableApertures,
+            availableTargetFpsRanges = fpsRanges,
+            availableAeModes = aeModes,
+            availableAfModes = afModes,
+            availableVideoStabilizationModes = stabModes,
+            exposureTimeRangeNs = expRangePair,
+            maxFrameDurationNs = maxFrameDur,
+            colorCorrectionTransform3x3 = ccmMatrix
         )
     }
 

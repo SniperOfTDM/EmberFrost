@@ -37,6 +37,8 @@ data class ManualCameraControlState(
     val awbLocked: Boolean = false,
     val oisEnabled: Boolean = true,
     val zoomRatio: Float = 1.0f,
+    val meteringMode: MeteringMode = MeteringMode.MATRIX,
+    val shutterAngleDeg: Float? = null,
     val meteringNormalizedX: Float? = null,
     val meteringNormalizedY: Float? = null
 )
@@ -224,10 +226,18 @@ object MaxQualityCaptureRequestFactory {
             }
             else -> {
                 builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                if (activeArraySize != null && control.meteringNormalizedX != null && control.meteringNormalizedY != null) {
-                    val region = buildMeteringRect(activeArraySize, control.meteringNormalizedX, control.meteringNormalizedY)
-                    builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
-                    builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
+                if (activeArraySize != null) {
+                    val aeRegions = MeteringRegionBuilder.toCamera2MeteringRectangles(
+                        activeArray = activeArraySize,
+                        mode = control.meteringMode,
+                        tapNormX = control.meteringNormalizedX,
+                        tapNormY = control.meteringNormalizedY
+                    )
+                    builder.set(CaptureRequest.CONTROL_AE_REGIONS, aeRegions)
+                    if (control.meteringNormalizedX != null && control.meteringNormalizedY != null) {
+                        val afRegion = buildMeteringRect(activeArraySize, control.meteringNormalizedX, control.meteringNormalizedY)
+                        builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRegion))
+                    }
                 }
             }
         }
@@ -242,9 +252,14 @@ object MaxQualityCaptureRequestFactory {
         if (control.manualKelvin != null && lens.supportsManualWb) {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
             builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+            val gains = PlanckianWhiteBalanceSolver.kelvinDuvToCameraRggbGains(
+                kelvin = control.manualKelvin.toFloat(),
+                duvTint = control.manualTint,
+                colorCorrectionTransform3x3 = lens.capabilities.colorCorrectionTransform3x3
+            )
             builder.set(
                 CaptureRequest.COLOR_CORRECTION_GAINS,
-                kelvinToRggbChannelVector(control.manualKelvin.toFloat(), control.manualTint)
+                RggbChannelVector(gains[0], gains[1], gains[2], gains[3])
             )
         } else {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
