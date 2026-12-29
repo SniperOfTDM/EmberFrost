@@ -40,7 +40,8 @@ data class ManualCameraControlState(
     val meteringMode: MeteringMode = MeteringMode.MATRIX,
     val shutterAngleDeg: Float? = null,
     val meteringNormalizedX: Float? = null,
-    val meteringNormalizedY: Float? = null
+    val meteringNormalizedY: Float? = null,
+    val splitAeAf: SplitAeAfState = SplitAeAfState()
 )
 
 /**
@@ -201,7 +202,7 @@ object MaxQualityCaptureRequestFactory {
             val clampedEv = control.evCompensationSteps
                 .coerceIn(lens.evCompensationRange.lower, lens.evCompensationRange.upper)
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clampedEv)
-            builder.set(CaptureRequest.CONTROL_AE_LOCK, control.aeLocked || lockAeAwbForBurst)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, control.aeLocked || control.splitAeAf.aeLocked || lockAeAwbForBurst)
         }
     }
 
@@ -227,15 +228,19 @@ object MaxQualityCaptureRequestFactory {
             else -> {
                 builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 if (activeArraySize != null) {
+                    val aeX = control.splitAeAf.aeNormX ?: control.meteringNormalizedX
+                    val aeY = control.splitAeAf.aeNormY ?: control.meteringNormalizedY
                     val aeRegions = MeteringRegionBuilder.toCamera2MeteringRectangles(
                         activeArray = activeArraySize,
-                        mode = control.meteringMode,
-                        tapNormX = control.meteringNormalizedX,
-                        tapNormY = control.meteringNormalizedY
+                        mode = if (control.splitAeAf.aeNormX != null) MeteringMode.SPOT else control.meteringMode,
+                        tapNormX = aeX,
+                        tapNormY = aeY
                     )
                     builder.set(CaptureRequest.CONTROL_AE_REGIONS, aeRegions)
-                    if (control.meteringNormalizedX != null && control.meteringNormalizedY != null) {
-                        val afRegion = buildMeteringRect(activeArraySize, control.meteringNormalizedX, control.meteringNormalizedY)
+                    val afX = control.splitAeAf.afNormX ?: control.meteringNormalizedX
+                    val afY = control.splitAeAf.afNormY ?: control.meteringNormalizedY
+                    if (afX != null && afY != null) {
+                        val afRegion = buildMeteringRect(activeArraySize, afX, afY)
                         builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRegion))
                     }
                 }
