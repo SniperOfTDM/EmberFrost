@@ -110,6 +110,7 @@ fun VaultGalleryScreen(
     var selectedColor by remember { mutableStateOf<OklabColorTag?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchBanner by remember { mutableStateOf<String?>(null) }
+    var activeUtilityPanel by remember { mutableStateOf(VaultUtilityPanel.NONE) }
 
     val hits = remember(entries, searchQuery, selectedCategory, selectedColor) {
         VaultSearchEngine.search(
@@ -189,6 +190,46 @@ fun VaultGalleryScreen(
                 }
             }
         }
+
+        // Pro Vault Utility Bar (Albums | Duplicates | Trash | EXIF Tags | 360° Slideshow)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                VaultUtilityPanel.ALBUMS to "Albums",
+                VaultUtilityPanel.DUPLICATES to "Duplicates",
+                VaultUtilityPanel.TRASH to "Trash (10GB)",
+                VaultUtilityPanel.TAG_EDITOR to "EXIF Tags",
+                VaultUtilityPanel.SLIDESHOW_360 to "360° / Slide"
+            ).forEach { (panel, label) ->
+                val active = activeUtilityPanel == panel
+                Text(
+                    text = label,
+                    color = if (active) Color.Black else EmberfrostColors.FrostCyan,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
+                        .border(1.dp, if (active) EmberfrostColors.FrostCyan else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
+                        .clickable { activeUtilityPanel = if (active) VaultUtilityPanel.NONE else panel }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        VaultProUtilityDrawer(
+            panel = activeUtilityPanel,
+            entries = entries,
+            selectedMediaId = selectedIds.firstOrNull(),
+            onDismiss = { activeUtilityPanel = VaultUtilityPanel.NONE },
+            onMessage = { batchBanner = it }
+        )
 
         // First-launch / Background Smart Indexer Progress Bar
         if (indexProgress.isScanning) {
