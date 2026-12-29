@@ -28,6 +28,8 @@ uniform int uLoupeOn;               // 0 = off, 1 = corner 4x-8x focus magnifier
 uniform vec2 uLoupeCenter;          // normalized target UV
 uniform float uLoupeZoom;           // 4.0 .. 8.0
 uniform vec2 uTexelSize;            // (1/width, 1/height)
+uniform float uDesqueezeFactor;     // 1.0 (off), 1.33, 1.5, 1.8, 2.0 anamorphic horizontal desqueeze
+uniform int uLogPreviewMode;        // 0 = Rec.709, 1 = HLG10->SDR, 2 = S-Log3->709, 3 = V-Log->709
 
 float luma709(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -42,8 +44,44 @@ vec3 falseColorIreDynamic(float y) {
     return uFcColors[10];
 }
 
+vec3 hlgToSdrPreview(vec3 hlg) {
+    // BT.2100 HLG inverse OETF -> soft SDR Rec.709 tone-map so 10-bit HLG never looks flat/washed out
+    const float a = 0.17883277;
+    const float b = 0.28466892;
+    const float c = 0.55991073;
+    vec3 lin;
+    for (int i = 0; i < 3; ++i) {
+        float e = clamp(hlg[i], 0.0, 1.0);
+        lin[i] = (e <= 0.5) ? (e * e) / 3.0 : (exp((e - c) / a) + b) / 12.0;
+    }
+    // Filmic shoulder compression for SDR display gamut
+    vec3 mapped = (lin * (2.51 * lin + 0.03)) / (lin * (2.43 * lin + 0.59) + 0.14);
+    return pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
+vec3 slog3ToRec709Preview(vec3 slog) {
+    vec3 lin = pow(vec3(10.0), (slog * 1023.0 - 420.0) / 261.5) * (0.18 + 0.01) - 0.01;
+    lin = max(lin, vec3(0.0));
+    vec3 mapped = lin / (lin + vec3(0.45));
+    return pow(clamp(mapped * 1.15, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
+vec3 vlogToRec709Preview(vec3 vlog) {
+    vec3 lin = pow(vec3(10.0), (vlog - 0.598206) / 0.241514) - 0.00873;
+    lin = max(lin, vec3(0.0));
+    vec3 mapped = lin / (lin + vec3(0.42));
+    return pow(clamp(mapped * 1.12, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
 vec3 sampleAndGrade(vec2 uv) {
     vec3 src = clamp(texture(uCameraTex, uv).rgb, 0.0, 1.0);
+    if (uLogPreviewMode == 1) {
+        src = hlgToSdrPreview(src);
+    } else if (uLogPreviewMode == 2) {
+        src = slog3ToRec709Preview(src);
+    } else if (uLogPreviewMode == 3) {
+        src = vlogToRec709Preview(src);
+    }
     float scale = (uLutSize - 1.0) / uLutSize;
     float offset = 0.5 / uLutSize;
     vec3 lutCoord = src * scale + vec3(offset);
@@ -72,6 +110,17 @@ float sobelGradient(vec2 uv) {
 void main() {
     vec2 sampleUv = vTexCoord;
     bool inLoupeBorder = false;
+
+    // Optional Anamorphic Desqueeze (letterboxes vertically to display unsqueezed cinema aspect)
+    float desq = max(uDesqueezeFactor, 1.0);
+    if (desq > 1.01) {
+        float yCentered = (sampleUv.y - 0.5) * desq + 0.5;
+        if (yCentered < 0.0 || yCentered > 1.0) {
+            fragColor = vec4(0.02, 0.025, 0.035, 1.0);
+            return;
+        }
+        sampleUv.y = yCentered;
+    }
 
     // Optional 4x-8x Manual Focus Loupe inset (top-right circular/rounded window)
     if (uLoupeOn != 0) {

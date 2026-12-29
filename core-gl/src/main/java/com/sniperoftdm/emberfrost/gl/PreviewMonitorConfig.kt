@@ -207,7 +207,10 @@ data class PreviewMonitorState(
     val focusLoupeCenterY: Float = 0.5f,
     val focusLoupeZoom: Float = 4.0f,
     val aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.FULL,
-    val customAspectRatio: Float? = null
+    val customAspectRatio: Float? = null,
+    val anamorphicDesqueeze: AnamorphicDesqueeze = AnamorphicDesqueeze.OFF,
+    val logPreviewProfile: LogPreviewProfile = LogPreviewProfile.REC709_NONE,
+    val monitorLutMode: MonitorLutMode = MonitorLutMode.MONITOR_ONLY
 ) {
     /** Resolves whether focus peaking shader overlay should actively draw on the current frame. */
     val effectiveFocusPeakingActive: Boolean

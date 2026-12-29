@@ -51,6 +51,8 @@ class PreviewLutRenderer(
     @Volatile var focusLoupeCenterX: Float = 0.5f
     @Volatile var focusLoupeCenterY: Float = 0.5f
     @Volatile var focusLoupeZoom: Float = 4.0f
+    @Volatile var desqueezeFactor: Float = 1.0f
+    @Volatile var logPreviewProfile: LogPreviewProfile = LogPreviewProfile.REC709_NONE
     private var zebraPhase: Float = 0.0f
 
     fun applyMonitorState(state: PreviewMonitorState) {
@@ -68,6 +70,8 @@ class PreviewLutRenderer(
         focusLoupeCenterX = state.focusLoupeCenterX
         focusLoupeCenterY = state.focusLoupeCenterY
         focusLoupeZoom = state.focusLoupeZoom
+        desqueezeFactor = state.anamorphicDesqueeze.factor
+        logPreviewProfile = state.logPreviewProfile
     }
 
     private var viewportW: Int = 1080
@@ -219,6 +223,8 @@ class PreviewLutRenderer(
             1.0f / viewportW.toFloat(),
             1.0f / viewportH.toFloat()
         )
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uDesqueezeFactor"), desqueezeFactor.coerceIn(1.0f, 2.5f))
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uLogPreviewMode"), logPreviewProfile.shaderId)
 
         GLES32.glActiveTexture(GLES32.GL_TEXTURE0)
         GLES32.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
