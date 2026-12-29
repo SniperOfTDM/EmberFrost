@@ -12,6 +12,7 @@
 #include "darkroom/darkroom_color_ops.hpp"
 #include "darkroom/patchmatch_heal.hpp"
 #include "video/isobmff_muxer_patcher.hpp"
+#include "video/audio_dsp.hpp"
 #include "video/smpte_timecode.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
@@ -844,6 +845,66 @@ void test_isobmff_tmcd_patcher() {
     std::cout << "[PASS] test_isobmff_tmcd_patcher\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 18: IEC 60268-10 Stereo VU / PPM Ballistic Audio Metering
+// ---------------------------------------------------------------------------
+void test_audio_vu_ppm_metering() {
+    // 1 kHz stereo sine: Left at -6 dBFS (~0.5 peak, -9.01 dBFS RMS), Right at full scale (clipping)
+    const int sr = 48000;
+    const size_t n = 1024;
+    std::vector<int16_t> pcm(n * 2);
+    for (size_t i = 0; i < n; ++i) {
+        const double ph = 2.0 * 3.14159265358979323846 * 1000.0 * static_cast<double>(i) / static_cast<double>(sr);
+        const double s = std::sin(ph);
+        pcm[i * 2 + 0] = static_cast<int16_t>(std::lrint(s * 16384.0)); // -6.02 dBFS peak
+        pcm[i * 2 + 1] = static_cast<int16_t>(std::lrint(s * 32767.0)); // 0 dBFS peak (clip)
+    }
+
+    auto m = measure_pcm16_vu_ppm(pcm.data(), n, 2, -96.0f, -96.0f, -96.0f, -96.0f, sr);
+    check_near("audio_ppm_l_neg6db", m.ppm_left_dbfs, -6.02, 0.25);
+    check_near("audio_vu_l_rms_neg9db", m.vu_left_dbfs, -9.03, 0.25);
+    check_true("audio_l_not_clipped", !m.clipped_left);
+    check_true("audio_r_clipped_detected", m.clipped_right);
+
+    // Silence block after hot block must show smooth PPM decay rather than instant drop to -96
+    std::vector<int16_t> silence(n * 2, 0);
+    auto m2 = measure_pcm16_vu_ppm(silence.data(), n, 2, m.ppm_left_dbfs, m.ppm_right_dbfs,
+                                   m.peak_hold_left_dbfs, m.peak_hold_right_dbfs, sr);
+    check_true("audio_ppm_ballistic_decay", m2.ppm_left_dbfs < m.ppm_left_dbfs && m2.ppm_left_dbfs > -10.0f);
+    std::cout << "[PASS] test_audio_vu_ppm_metering\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 19: Soft-Knee Audio Clip Guard Limiter (-1.0 dBFS Ceiling)
+// ---------------------------------------------------------------------------
+void test_audio_clip_guard_limiter() {
+    const int sr = 48000;
+    const size_t n = 2048;
+    std::vector<int16_t> pcm(n * 2);
+    for (size_t i = 0; i < n; ++i) {
+        const double ph = 2.0 * 3.14159265358979323846 * 440.0 * static_cast<double>(i) / static_cast<double>(sr);
+        // Hot 0 dBFS signal that would clip without limiter
+        const int16_t v = static_cast<int16_t>(std::lrint(std::sin(ph) * 32767.0));
+        pcm[i * 2 + 0] = v;
+        pcm[i * 2 + 1] = v;
+    }
+
+    AudioClipGuardConfig cfg;
+    cfg.ceiling_dbfs = -1.0f;
+    cfg.knee_db = 4.0f;
+    cfg.sample_rate_hz = sr;
+    auto res = apply_pcm16_clip_guard(pcm.data(), n, 2, cfg);
+
+    check_true("clip_guard_applied_gr", res.max_gain_reduction_db > 0.5f);
+    check_true("clip_guard_samples_limited", res.samples_limited > 100);
+    check_true("clip_guard_respects_ceiling", res.output_peak_dbfs <= -0.95f);
+
+    // Confirm zero raw digital clip samples remain
+    auto post = measure_pcm16_vu_ppm(pcm.data(), n, 2, -96.0f, -96.0f, -96.0f, -96.0f, sr);
+    check_true("clip_guard_eliminates_clip_led", !post.clipped_left && !post.clipped_right);
+    std::cout << "[PASS] test_audio_clip_guard_limiter (GR=" << res.max_gain_reduction_db << " dB, peak=" << res.output_peak_dbfs << " dBFS)\n";
+}
+
 } // namespace
 
 int main() {
@@ -864,6 +925,8 @@ int main() {
     test_darkroom_color_ops();
     test_smpte_timecode();
     test_isobmff_tmcd_patcher();
+    test_audio_vu_ppm_metering();
+    test_audio_clip_guard_limiter();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";

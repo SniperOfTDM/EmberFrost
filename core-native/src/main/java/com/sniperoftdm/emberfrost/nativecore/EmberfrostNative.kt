@@ -177,4 +177,31 @@ object EmberfrostNative {
         reelName: String,
         metadataJson: String
     ): ByteArray?
+
+    /**
+     * IEC 60268-10 Stereo VU + PPM ballistic meter on PCM16 audio.
+     * Returns float[8]: [vuL, vuR, ppmL, ppmR, holdL, holdR, clipL(0/1), clipR(0/1)] in dBFS.
+     */
+    external fun measurePcm16VuPpm(
+        pcm16: ShortArray,
+        frameCount: Int,
+        channels: Int,
+        prevPpmL: Float = -96f,
+        prevPpmR: Float = -96f,
+        prevHoldL: Float = -96f,
+        prevHoldR: Float = -96f,
+        sampleRateHz: Int = 48000
+    ): FloatArray?
+
+    /**
+     * In-place soft-knee Audio Clip Guard limiter keeping PCM16 peaks cleanly below ceilingDbfs (-1.0 dBFS).
+     * Returns float[3]: [maxGainReductionDb, outputPeakDbfs, samplesLimited].
+     */
+    external fun applyPcm16ClipGuardInPlace(
+        pcm16InOut: ShortArray,
+        frameCount: Int,
+        channels: Int,
+        ceilingDbfs: Float = -1.0f,
+        sampleRateHz: Int = 48000
+    ): FloatArray?
 }

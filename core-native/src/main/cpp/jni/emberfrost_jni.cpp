@@ -14,6 +14,7 @@
 #include "darkroom/darkroom_color_ops.hpp"
 #include "darkroom/patchmatch_heal.hpp"
 #include "video/isobmff_muxer_patcher.hpp"
+#include "video/audio_dsp.hpp"
 #include "video/smpte_timecode.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
@@ -671,6 +672,85 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_patchMp4WithTmcdAndM
                                 reinterpret_cast<const jbyte*>(res.patched_mp4.data()));
     }
     return out;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_measurePcm16VuPpm(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jshortArray pcm16,
+    jint frameCount,
+    jint channels,
+    jfloat prevPpmL,
+    jfloat prevPpmR,
+    jfloat prevHoldL,
+    jfloat prevHoldR,
+    jint sampleRateHz
+) {
+    if (pcm16 == nullptr || frameCount <= 0 || (channels != 1 && channels != 2)) return nullptr;
+    const int64_t required = static_cast<int64_t>(frameCount) * static_cast<int64_t>(channels);
+    const jsize actual = env->GetArrayLength(pcm16);
+    if (actual < required) return nullptr;
+
+    std::vector<int16_t> buf(static_cast<size_t>(required));
+    env->GetShortArrayRegion(pcm16, 0, static_cast<jsize>(required), buf.data());
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+
+    auto m = emberfrost::measure_pcm16_vu_ppm(
+        buf.data(), static_cast<size_t>(frameCount), channels,
+        prevPpmL, prevPpmR, prevHoldL, prevHoldR, sampleRateHz
+    );
+    std::vector<float> out = {
+        m.vu_left_dbfs, m.vu_right_dbfs,
+        m.ppm_left_dbfs, m.ppm_right_dbfs,
+        m.peak_hold_left_dbfs, m.peak_hold_right_dbfs,
+        m.clipped_left ? 1.0f : 0.0f,
+        m.clipped_right ? 1.0f : 0.0f
+    };
+    return make_float_array(env, out);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_applyPcm16ClipGuardInPlace(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jshortArray pcm16InOut,
+    jint frameCount,
+    jint channels,
+    jfloat ceilingDbfs,
+    jint sampleRateHz
+) {
+    if (pcm16InOut == nullptr || frameCount <= 0 || (channels != 1 && channels != 2)) return nullptr;
+    const int64_t required = static_cast<int64_t>(frameCount) * static_cast<int64_t>(channels);
+    const jsize actual = env->GetArrayLength(pcm16InOut);
+    if (actual < required) return nullptr;
+
+    std::vector<int16_t> buf(static_cast<size_t>(required));
+    env->GetShortArrayRegion(pcm16InOut, 0, static_cast<jsize>(required), buf.data());
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+
+    emberfrost::AudioClipGuardConfig cfg;
+    cfg.ceiling_dbfs = ceilingDbfs;
+    cfg.sample_rate_hz = sampleRateHz;
+    auto res = emberfrost::apply_pcm16_clip_guard(buf.data(), static_cast<size_t>(frameCount), channels, cfg);
+
+    env->SetShortArrayRegion(pcm16InOut, 0, static_cast<jsize>(required), buf.data());
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    std::vector<float> out = {
+        res.max_gain_reduction_db,
+        res.output_peak_dbfs,
+        static_cast<float>(res.samples_limited)
+    };
+    return make_float_array(env, out);
 }
 
 } // extern "C"
