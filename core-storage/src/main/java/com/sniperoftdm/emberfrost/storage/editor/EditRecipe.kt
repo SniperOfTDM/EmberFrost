@@ -52,8 +52,107 @@ enum class RecipeCategory(val label: String) {
  *   M3 Virtual Glass & 3D Relight -> N5 AgX Highlight Roll-Off -> M2 33³ OKLab LUT.
  */
 @Serializable
+data class ToneCurveNode(val x: Float, val y: Float)
+
+@Serializable
+data class ToneCurvesRecipe(
+    val master: List<ToneCurveNode> = listOf(ToneCurveNode(0f, 0f), ToneCurveNode(1f, 1f)),
+    val red: List<ToneCurveNode> = listOf(ToneCurveNode(0f, 0f), ToneCurveNode(1f, 1f)),
+    val green: List<ToneCurveNode> = listOf(ToneCurveNode(0f, 0f), ToneCurveNode(1f, 1f)),
+    val blue: List<ToneCurveNode> = listOf(ToneCurveNode(0f, 0f), ToneCurveNode(1f, 1f))
+) {
+    fun isIdentity(): Boolean {
+        fun isLinear(pts: List<ToneCurveNode>) =
+            pts.size == 2 && pts[0].x == 0f && pts[0].y == 0f && pts[1].x == 1f && pts[1].y == 1f
+        return isLinear(master) && isLinear(red) && isLinear(green) && isLinear(blue)
+    }
+}
+
+@Serializable
+data class ColorWheelShift(
+    val aShift: Float = 0f, // OKLab a axis (-0.25..+0.25)
+    val bShift: Float = 0f, // OKLab b axis (-0.25..+0.25)
+    val lShift: Float = 0f  // OKLab L shift (-0.25..+0.25)
+)
+
+@Serializable
+data class ThreeWayColorWheelsRecipe(
+    val lift: ColorWheelShift = ColorWheelShift(),
+    val gamma: ColorWheelShift = ColorWheelShift(),
+    val gain: ColorWheelShift = ColorWheelShift()
+)
+
+/** 8 equal hue bins around the perceptual OKLab hue circle (0° to 315° in 45° steps). */
+@Serializable
+enum class OklabHslBin(val binIndex: Int, val centerDeg: Float, val label: String, val swatchHex: Long) {
+    RED_MAGENTA(0, 0f, "Red", 0xFFEF4444),
+    EMBER_ORANGE(1, 45f, "Orange", 0xFFF97316),
+    GOLD_YELLOW(2, 90f, "Yellow", 0xFFEAB308),
+    FOLIAGE_GREEN(3, 135f, "Green", 0xFF22C55E),
+    CYAN_TEAL(4, 180f, "Aqua", 0xFF06B6D4),
+    COBALT_BLUE(5, 225f, "Blue", 0xFF3B82F6),
+    INDIGO_VIOLET(6, 270f, "Purple", 0xFF8B5CF6),
+    ROSE_MAGENTA(7, 315f, "Magenta", 0xFFEC4899)
+}
+
+@Serializable
+data class HslBandShift(
+    val hueDeg: Float = 0f,      // -30..+30 deg
+    val saturation: Float = 0f,  // -1.0..+1.0
+    val lightness: Float = 0f    // -0.35..+0.35
+)
+
+@Serializable
+data class ControlPointRecipe(
+    val id: String,
+    val normX: Float,
+    val normY: Float,
+    val radius: Float = 0.22f,
+    val feather: Float = 0.65f,
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val saturation: Float = 0f,
+    val sharpness: Float = 0f
+)
+
+@Serializable
+data class HealingBrushStrokeRecipe(
+    val id: String,
+    val pointsFlatXY: List<Float>, // [x0, y0, x1, y1, ...] normalized 0..1
+    val brushRadiusNorm: Float = 0.03f,
+    val feather: Float = 0.5f
+)
+
+@Serializable
+enum class DoubleExposureBlend(val shaderId: Int, val label: String) {
+    SCREEN(0, "Screen"),
+    LIGHTEN(1, "Lighten"),
+    MULTIPLY(2, "Multiply"),
+    OVERLAY(3, "Overlay"),
+    LINEAR_ADD(4, "Linear Add")
+}
+
+@Serializable
+data class DoubleExposureRecipe(
+    val secondaryUriOrPath: String? = null,
+    val blendMode: DoubleExposureBlend = DoubleExposureBlend.SCREEN,
+    val opacity: Float = 0.5f,
+    val offsetNormX: Float = 0f,
+    val offsetNormY: Float = 0f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f
+)
+
+@Serializable
+enum class SoftProofTarget(val label: String) {
+    OFF("Off"),
+    SRGB("sRGB Proof"),
+    DISPLAY_P3("Display P3")
+}
+
+@Serializable
 data class EditRecipe(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
 
     // N5 AgX & Linear Tone Controls
     val exposureEv: Float = 0.0f,         // -4.0..+4.0 EV
@@ -108,7 +207,17 @@ data class EditRecipe(
 
     // N4 Depth-Scaled Koschmieder Dehaze & Software Specular Glare Suppression (NEVER CPL)
     val dehazeBeta: Float = 0.0f,              // 0.0..2.0
-    val softwareGlareSuppression: Float = 0.0f // 0.0..1.0
+    val softwareGlareSuppression: Float = 0.0f, // 0.0..1.0
+
+    // Pro Darkroom v2 Controls (Curves, 3-Way OKLab Wheels, 8-Bin HSL, U-Points, PatchMatch, Double Exposure, Soft-Proof)
+    val toneCurves: ToneCurvesRecipe = ToneCurvesRecipe(),
+    val colorWheels: ThreeWayColorWheelsRecipe = ThreeWayColorWheelsRecipe(),
+    val hslBins: Map<OklabHslBin, HslBandShift> = emptyMap(),
+    val controlPoints: List<ControlPointRecipe> = emptyList(),
+    val healingStrokes: List<HealingBrushStrokeRecipe> = emptyList(),
+    val doubleExposure: DoubleExposureRecipe? = null,
+    val softProofTarget: SoftProofTarget = SoftProofTarget.OFF,
+    val vignetteStrength: Float = 0.0f         // -1.0..+1.0
 ) {
     /**
      * Clamps every parameter into its physically safe mathematical range.
@@ -145,7 +254,8 @@ data class EditRecipe(
         structureHaloClamp = structureHaloClamp.coerceIn(0.02f, 0.15f),
         filmGrainSigma = filmGrainSigma.coerceIn(0.0f, 0.08f),
         dehazeBeta = dehazeBeta.coerceIn(0.0f, 2.0f),
-        softwareGlareSuppression = softwareGlareSuppression.coerceIn(0.0f, 1.0f)
+        softwareGlareSuppression = softwareGlareSuppression.coerceIn(0.0f, 1.0f),
+        vignetteStrength = vignetteStrength.coerceIn(-1.0f, 1.0f)
     )
 
     fun toVirtualGlassParams(): VirtualGlassParams = VirtualGlassParams(
