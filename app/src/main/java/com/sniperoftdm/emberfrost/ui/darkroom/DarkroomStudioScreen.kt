@@ -99,6 +99,7 @@ import kotlin.math.pow
 
 private enum class DarkroomTab(val label: String) {
     TONE("Tone"),
+    PRO_COLOR("Color+"),
     LOOK_DNA("Look"),
     OPTICS("Optics"),
     MATERIAL("Anti-Slop"),
@@ -454,6 +455,18 @@ fun DarkroomStudioScreen(
                 ) {
                     when (activeTab) {
                         DarkroomTab.TONE -> ToneAndGndControls(recipe, ::previewRecipe, ::commitRecipe, ::updateRecipe)
+                        DarkroomTab.PRO_COLOR -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            DarkroomProColorAndLocalSuite(
+                                recipe = recipe,
+                                onPreviewRecipe = { next -> previewRecipe { next } },
+                                onCommitRecipe = { next -> updateRecipe("Color+") { next } }
+                            )
+                        }
                         DarkroomTab.LOOK_DNA -> LookDnaControls(
                             recipe = recipe,
                             onPreview = ::previewRecipe,
@@ -475,14 +488,15 @@ fun DarkroomStudioScreen(
                     }
                 }
 
-                // Bottom 6-Tab Dock Strip
+                // Bottom 7-Tab Scrollable Dock Strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(EmberfrostColors.ObsidianBg)
                         .border(1.dp, EmberfrostColors.HairlineBorder)
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 6.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     DarkroomTab.entries.forEach { tab ->
                         val active = activeTab == tab
