@@ -33,6 +33,7 @@ import com.sniperoftdm.emberfrost.ui.library.DeviceMediaVaultScanner
 import com.sniperoftdm.emberfrost.ui.library.OfflineTestLibrarySeeder
 import com.sniperoftdm.emberfrost.ui.library.VaultGalleryScreen
 import com.sniperoftdm.emberfrost.ui.library.VaultPhotoDetailScreen
+import com.sniperoftdm.emberfrost.ui.settings.SettingsAndLabScreen
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,7 +45,8 @@ private enum class EmberfrostDestination {
     VAULT_GALLERY,
     VAULT_DETAIL,
     DARKROOM_STUDIO,
-    ASTRO_RADAR
+    ASTRO_RADAR,
+    SETTINGS_LAB
 }
 
 class MainActivity : ComponentActivity() {
@@ -97,7 +99,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             EmberfrostTheme {
                 val scope = rememberCoroutineScope()
-                val userPrefs = remember { prefsStore.load() }
+                var userPrefs by remember { mutableStateOf(prefsStore.load()) }
                 var destination by remember { mutableStateOf(EmberfrostDestination.VIEWFINDER) }
                 var selectedEntryId by remember { mutableStateOf<String?>(null) }
                 var vaultEntries by remember {
@@ -129,7 +131,8 @@ class MainActivity : ComponentActivity() {
                         EmberfrostDestination.DARKROOM_STUDIO -> EmberfrostDestination.VAULT_DETAIL
                         EmberfrostDestination.VAULT_DETAIL -> EmberfrostDestination.VAULT_GALLERY
                         EmberfrostDestination.VAULT_GALLERY,
-                        EmberfrostDestination.ASTRO_RADAR -> EmberfrostDestination.VIEWFINDER
+                        EmberfrostDestination.ASTRO_RADAR,
+                        EmberfrostDestination.SETTINGS_LAB -> EmberfrostDestination.VIEWFINDER
                         EmberfrostDestination.VIEWFINDER -> EmberfrostDestination.VIEWFINDER
                     }
                 }
@@ -153,7 +156,7 @@ class MainActivity : ComponentActivity() {
                                     runOfflineLibraryScan(forceReindex = false)
                                 },
                                 onOpenAstroCompass = { destination = EmberfrostDestination.ASTRO_RADAR },
-                                onOpenSettings = { },
+                                onOpenSettings = { destination = EmberfrostDestination.SETTINGS_LAB },
                                 onBurstTriggered = { _, _ -> runOfflineLibraryScan(forceReindex = false) }
                             )
                         }
@@ -229,6 +232,18 @@ class MainActivity : ComponentActivity() {
 
                         EmberfrostDestination.ASTRO_RADAR -> {
                             AstroSunCompassScreen(
+                                onBack = { destination = EmberfrostDestination.VIEWFINDER }
+                            )
+                        }
+
+                        EmberfrostDestination.SETTINGS_LAB -> {
+                            SettingsAndLabScreen(
+                                prefs = userPrefs,
+                                tierReport = tierReport,
+                                onUpdatePrefs = { next ->
+                                    userPrefs = next
+                                    prefsStore.save(next)
+                                },
                                 onBack = { destination = EmberfrostDestination.VIEWFINDER }
                             )
                         }
