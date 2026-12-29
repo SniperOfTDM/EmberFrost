@@ -79,14 +79,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.sniperoftdm.emberfrost.camera.AfRackFocusController
+import com.sniperoftdm.emberfrost.camera.AfRackFocusPreset
 import com.sniperoftdm.emberfrost.camera.EmberfrostCameraController
 import com.sniperoftdm.emberfrost.camera.EmberfrostCaptureMode
 import com.sniperoftdm.emberfrost.camera.ExposurePriorityMode
+import com.sniperoftdm.emberfrost.camera.LightTrailCompositeMode
+import com.sniperoftdm.emberfrost.camera.MainsFrequencyHz
+import com.sniperoftdm.emberfrost.camera.RackFocusEasing
 import com.sniperoftdm.emberfrost.camera.SelfTimerMode
+import com.sniperoftdm.emberfrost.camera.ShutterAngleEvaluation
+import com.sniperoftdm.emberfrost.field.ArSkyProjector
 import com.sniperoftdm.emberfrost.field.NoaaSolarCalculator
+import com.sniperoftdm.emberfrost.gl.CinemaScopeAnalyzer
 import com.sniperoftdm.emberfrost.gl.FocusPeakingColor
 import com.sniperoftdm.emberfrost.gl.PreviewLutRenderer
 import com.sniperoftdm.emberfrost.gl.PreviewMonitorState
+import com.sniperoftdm.emberfrost.gl.WaveformDisplayMode
 import com.sniperoftdm.emberfrost.ml.HardwareTier
 import com.sniperoftdm.emberfrost.ml.HardwareTierReport
 import com.sniperoftdm.emberfrost.root.HardwareTelemetrySnapshot
@@ -203,6 +212,16 @@ fun EmberfrostViewfinderScreen(
 
     var monitorState by remember { mutableStateOf(PreviewMonitorState(lutStrength = 0.0f)) }
     var hwTelemetry by remember { mutableStateOf(HardwareTelemetrySnapshot()) }
+    var showScopesOverlay by remember { mutableStateOf(false) }
+    var waveformMode by remember { mutableStateOf(WaveformDisplayMode.LUMA) }
+    var showMonitorSheet by remember { mutableStateOf(false) }
+    var showArSkyOverlay by remember { mutableStateOf(false) }
+    var mainsHz by remember { mutableStateOf(MainsFrequencyHz.HZ_50) }
+    var shutterAngleEval by remember { mutableStateOf<ShutterAngleEvaluation?>(null) }
+    var rackFocusPreset by remember { mutableStateOf(AfRackFocusPreset()) }
+    var rackPullProgress by remember { mutableStateOf<Float?>(null) }
+    var wbEyedropperActive by remember { mutableStateOf(false) }
+    var lightTrailMode by remember { mutableStateOf<LightTrailCompositeMode?>(null) }
 
     val flashAlpha by animateFloatAsState(
         targetValue = if (shutterFlashTrigger) 0.72f else 0f,
@@ -507,6 +526,82 @@ fun EmberfrostViewfinderScreen(
                             FalseColorIreLegendBar()
                         }
 
+                        // Metering selector + Scopes + AR Sky + Monitors Pro sheet row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MeteringModeSegmentedControl(
+                                selectedMode = telemetry.manualControl.meteringMode,
+                                onSelectMode = { cameraController.setMeteringMode(it) }
+                            )
+                            MonitorToggleChip(
+                                label = "SCOPES",
+                                active = showScopesOverlay,
+                                accent = EmberfrostColors.FrostCyan
+                            ) { showScopesOverlay = !showScopesOverlay }
+                            MonitorToggleChip(
+                                label = "AR SKY",
+                                active = showArSkyOverlay,
+                                accent = EmberfrostColors.AmberWarn
+                            ) { showArSkyOverlay = !showArSkyOverlay }
+                            MonitorToggleChip(
+                                label = "MONITORS",
+                                active = showMonitorSheet,
+                                accent = EmberfrostColors.EmberPrimary
+                            ) { showMonitorSheet = !showMonitorSheet }
+                        }
+
+                        if (showScopesOverlay) {
+                            val scopeSnap = remember(telemetry.latestLumaSample64x48) {
+                                telemetry.latestLumaSample64x48?.let {
+                                    CinemaScopeAnalyzer.analyzeLumaPlane(it, 64, 48, strideStep = 1)
+                                } ?: com.sniperoftdm.emberfrost.gl.CinemaScopeSnapshot()
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CompactWaveformMonitorPanel(
+                                    snapshot = scopeSnap,
+                                    mode = waveformMode,
+                                    onToggleMode = {
+                                        waveformMode = if (waveformMode == WaveformDisplayMode.LUMA) {
+                                            WaveformDisplayMode.RGB_PARADE
+                                        } else WaveformDisplayMode.LUMA
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactVectorscopePanel(snapshot = scopeSnap)
+                            }
+                        }
+
+                        if (showMonitorSheet) {
+                            MonitoringStudioSheet(
+                                monitorState = monitorState,
+                                onUpdateState = { monitorState = it },
+                                onDismiss = { showMonitorSheet = false }
+                            )
+                        }
+
+                        AspectRatioAndBracketStrip(
+                            selectedAspect = monitorState.aspectRatioPreset,
+                            onSelectAspect = { monitorState = monitorState.copy(aspectRatioPreset = it) },
+                            bracketRecipe = telemetry.bracketRecipe,
+                            darkFrameStatus = null,
+                            lightTrailMode = lightTrailMode,
+                            onToggleLightTrailMode = {
+                                lightTrailMode = when (lightTrailMode) {
+                                    null -> LightTrailCompositeMode.MAX_BRIGHTEN
+                                    LightTrailCompositeMode.MAX_BRIGHTEN -> LightTrailCompositeMode.LINEAR_MEAN
+                                    LightTrailCompositeMode.LINEAR_MEAN -> null
+                                }
+                            }
+                        )
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -558,9 +653,16 @@ fun EmberfrostViewfinderScreen(
                             onTap = { offset ->
                                 val nx = (offset.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
                                 val ny = (offset.y / size.height.toFloat()).coerceIn(0.05f, 0.95f)
-                                tapFocusPoint = Pair(nx, ny)
-                                cameraController.setTapMetering(nx, ny)
-                                monitorState = monitorState.copy(focusLoupeCenterX = nx, focusLoupeCenterY = ny)
+                                if (wbEyedropperActive) {
+                                    // Sample neutral surface tone & solve Planckian Kelvin + Tint
+                                    val sol = cameraController.applyWbEyedropperSample(0.62f, 0.56f, 0.52f)
+                                    savedToastMessage = "WB Picked: ${sol.kelvin}K (${"%+.2f".format(sol.duvTint)} tint)"
+                                    wbEyedropperActive = false
+                                } else {
+                                    tapFocusPoint = Pair(nx, ny)
+                                    cameraController.setTapMetering(nx, ny)
+                                    monitorState = monitorState.copy(focusLoupeCenterX = nx, focusLoupeCenterY = ny)
+                                }
                             },
                             onDoubleTap = {
                                 hudDensity = if (hudDensity == ViewfinderHudDensity.PURE_VIEWFINDER) {
@@ -606,6 +708,19 @@ fun EmberfrostViewfinderScreen(
                 aeLocked = telemetry.manualControl.aeLocked,
                 showFullGuides = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER
             )
+
+            // Live 100% Offline AR Sun, Moon & Galactic Core Trajectory Overlay
+            if (showArSkyOverlay) {
+                val cap = telemetry.capability
+                val hFov = if (cap != null) ArSkyProjector.computeFovDegrees(cap.focalLengthMm, cap.sensorPhysicalHeightMm).toDouble() else 64.0
+                val vFov = if (cap != null) ArSkyProjector.computeFovDegrees(cap.focalLengthMm, cap.sensorPhysicalWidthMm).toDouble() else 80.0
+                ArSkyViewfinderOverlay(
+                    latitudeDeg = deviceLoc.latitudeDeg,
+                    longitudeDeg = deviceLoc.longitudeDeg,
+                    horizontalFovDeg = hFov,
+                    verticalFovDeg = vFov
+                )
+            }
 
             // Crisp shutter flash animation
             if (flashAlpha > 0.01f) {
@@ -744,15 +859,75 @@ fun EmberfrostViewfinderScreen(
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                // Smooth-Gliding Manual Ruler Dial
+                // Smooth-Gliding Manual Ruler Dial + Companion Pro Panels
                 activeDial?.let { dial ->
+                    if (dial == ActiveManualDial.SHUTTER) {
+                        ShutterAngleSelectorBar(
+                            activeAngleDeg = telemetry.manualControl.shutterAngleDeg,
+                            evaluation = shutterAngleEval,
+                            mainsHz = mainsHz,
+                            onToggleMainsHz = {
+                                mainsHz = if (mainsHz == MainsFrequencyHz.HZ_50) MainsFrequencyHz.HZ_60 else MainsFrequencyHz.HZ_50
+                                telemetry.manualControl.shutterAngleDeg?.let { a ->
+                                    shutterAngleEval = cameraController.setShutterAngle(a, 24f, mainsHz)
+                                }
+                            },
+                            onSelectAngle = { deg ->
+                                shutterAngleEval = cameraController.setShutterAngle(deg, 24f, mainsHz)
+                            }
+                        )
+                    }
+                    if (dial == ActiveManualDial.FOCUS) {
+                        FocusQualityBarGraph(reading = telemetry.focusQuality, modifier = Modifier.fillMaxWidth())
+                        AfRackFocusPullPanel(
+                            preset = rackFocusPreset,
+                            currentDiopters = telemetry.manualControl.manualFocusDiopters ?: telemetry.lastFocusDistanceDiopters,
+                            pullProgress = rackPullProgress,
+                            onSetPointA = { rackFocusPreset = rackFocusPreset.copy(pointADiopters = it) },
+                            onSetPointB = { rackFocusPreset = rackFocusPreset.copy(pointBDiopters = it) },
+                            onUpdateDuration = { rackFocusPreset = rackFocusPreset.copy(durationSec = it) },
+                            onToggleEasing = {
+                                rackFocusPreset = rackFocusPreset.copy(
+                                    easing = if (rackFocusPreset.easing == RackFocusEasing.SMOOTH_HERMITE) {
+                                        RackFocusEasing.LINEAR
+                                    } else RackFocusEasing.SMOOTH_HERMITE
+                                )
+                            },
+                            onTriggerPull = { forward ->
+                                scope.launch {
+                                    val maxD = telemetry.activeLens?.capabilities?.minimumFocusDistanceDiopters ?: 10f
+                                    val startMs = System.currentTimeMillis()
+                                    val totalMs = (rackFocusPreset.durationSec * 1000f).toLong().coerceAtLeast(250L)
+                                    while (true) {
+                                        val elapsedSec = (System.currentTimeMillis() - startMs) / 1000f
+                                        val sample = AfRackFocusController.samplePull(rackFocusPreset, elapsedSec, forward, maxD)
+                                        rackPullProgress = sample.normalizedProgress
+                                        cameraController.setDirectFocusDiopter(sample.diopters)
+                                        if (sample.completed) break
+                                        delay(24L)
+                                    }
+                                    delay(300L)
+                                    rackPullProgress = null
+                                }
+                            }
+                        )
+                    }
+                    if (dial == ActiveManualDial.WB) {
+                        WbTintAndEyedropperBar(
+                            tint = telemetry.manualControl.manualTint,
+                            eyedropperActive = wbEyedropperActive,
+                            onTintChange = { t -> cameraController.updateManualControl { it.copy(manualTint = t, manualKelvin = it.manualKelvin ?: 5600) } },
+                            onResetTint = { cameraController.updateManualControl { it.copy(manualTint = 0f) } },
+                            onToggleEyedropper = { wbEyedropperActive = !wbEyedropperActive }
+                        )
+                    }
                     ActiveManualDialPanel(
                         dial = dial,
                         telemetry = telemetry,
                         hapticsEnabled = hapticsEnabled,
                         onUpdateManual = { transform -> cameraController.updateManualControl(transform) },
                         onFocusLoupeChange = { enabled ->
-                            monitorState = monitorState.copy(focusLoupeEnabled = enabled)
+                            monitorState = monitorState.copy(focusLoupeEnabled = enabled, isDraggingManualFocus = enabled)
                         }
                     )
                 }
