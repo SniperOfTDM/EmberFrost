@@ -420,6 +420,14 @@ fun AstroSunCompassScreen(
             WindowRow("Evening Golden Hour", dailyPlan.eveningGoldenWindow, selectedLocation.utcOffsetHours, EmberfrostColors.EmberPrimary)
             WindowRow("Evening Blue Hour", dailyPlan.eveningBlueWindow, selectedLocation.utcOffsetHours, EmberfrostColors.FrostCyan)
         }
+
+        Spacer(Modifier.height(4.dp))
+
+        OfflineOpticalAndNightCalculatorsCard(
+            utcInstant = scrubbedInstant,
+            latitudeDeg = selectedLocation.latitudeDeg,
+            longitudeDeg = selectedLocation.longitudeDeg
+        )
     }
 }
 
