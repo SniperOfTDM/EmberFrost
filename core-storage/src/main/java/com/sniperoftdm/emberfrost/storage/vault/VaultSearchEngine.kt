@@ -152,6 +152,17 @@ object VaultSearchEngine {
             if (!allConstraintsSatisfied) continue
 
             if (score > 0.0f) {
+                // When searching by color/free-text without explicitly asking for screenshots or memes,
+                // gently prefer genuine camera photographs over UI screenshots/memes in ranking.
+                val askingForNonPhoto =
+                    SmartBookmarkCategory.SCREENSHOT in matchedCategories ||
+                        SmartBookmarkCategory.MEME_OR_DOCUMENT in matchedCategories
+                val isNonPhoto =
+                    SmartBookmarkCategory.SCREENSHOT in entry.bookmarks ||
+                        SmartBookmarkCategory.MEME_OR_DOCUMENT in entry.bookmarks
+                if (!askingForNonPhoto && isNonPhoto) {
+                    score *= 0.82f
+                }
                 hits.add(VaultSearchHit(entry, score, reasons))
             }
         }

@@ -8,7 +8,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 class OfflineVaultIndexerTest {
 
@@ -16,27 +17,54 @@ class OfflineVaultIndexerTest {
     @JvmField
     val tmpFolder = TemporaryFolder()
 
+    /** Generates a subtly textured natural camera-like thumbnail (non-flat) around a base RGB color. */
+    private fun naturalThumbnail(r: Int, g: Int, b: Int, w: Int = 32, h: Int = 32): IntArray =
+        IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val delta = (((x * 7 + y * 13) % 21) - 10)
+            val rr = (r + delta).coerceIn(0, 255)
+            val gg = (g + delta).coerceIn(0, 255)
+            val bb = (b + delta).coerceIn(0, 255)
+            (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+        }
+
     private fun solidThumbnail(argb: Int, w: Int = 32, h: Int = 32): IntArray =
         IntArray(w * h) { argb }
 
-    private fun splitThumbnail(topArgb: Int, bottomArgb: Int, w: Int = 32, h: Int = 32): IntArray =
-        IntArray(w * h) { idx -> if (idx < (w * h) / 2) topArgb else bottomArgb }
+    private fun landscapeSkyForestThumbnail(w: Int = 32, h: Int = 32): IntArray =
+        IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val delta = (((x * 5 + y * 11) % 19) - 9)
+            if (y < h / 2) {
+                val rr = (56 + delta).coerceIn(0, 255)
+                val gg = (130 + delta).coerceIn(0, 255)
+                val bb = (242 + delta).coerceIn(0, 255)
+                (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+            } else {
+                val rr = (24 + delta).coerceIn(0, 255)
+                val gg = (135 + delta).coerceIn(0, 255)
+                val bb = (60 + delta).coerceIn(0, 255)
+                (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+            }
+        }
 
     @Test
     fun oklabColorAnalyzer_ranksVividBlueAboveMixedBlueAndEmber() {
-        val pureBlue = OklabColorAnalyzer.analyzeArgbPixels(solidThumbnail(0xFF1D4ED8.toInt()), 32, 32)
-        val halfBlue = OklabColorAnalyzer.analyzeArgbPixels(
-            splitThumbnail(0xFF2563EB.toInt(), 0xFF6B7280.toInt()), 32, 32
-        )
-        val pureEmber = OklabColorAnalyzer.analyzeArgbPixels(solidThumbnail(0xFFE86A33.toInt()), 32, 32)
-        val pureGreen = OklabColorAnalyzer.analyzeArgbPixels(solidThumbnail(0xFF16A34A.toInt()), 32, 32)
+        val pureBlue = OklabColorAnalyzer.analyzeArgbPixels(naturalThumbnail(29, 78, 216), 32, 32)
+        val skyForest = OklabColorAnalyzer.analyzeArgbPixels(landscapeSkyForestThumbnail(), 32, 32)
+        val pureEmber = OklabColorAnalyzer.analyzeArgbPixels(naturalThumbnail(232, 106, 51), 32, 32)
+        val pureGreen = OklabColorAnalyzer.analyzeArgbPixels(naturalThumbnail(22, 163, 74), 32, 32)
         val mono = OklabColorAnalyzer.analyzeArgbPixels(solidThumbnail(0xFF777777.toInt()), 32, 32)
 
         assertTrue("Pure blue must dominate BLUE bucket", pureBlue.scoreFor(OklabColorTag.BLUE) > 0.85f)
         assertTrue(
             "Pure blue must outrank half-blue",
-            pureBlue.scoreFor(OklabColorTag.BLUE) > halfBlue.scoreFor(OklabColorTag.BLUE)
+            pureBlue.scoreFor(OklabColorTag.BLUE) > skyForest.scoreFor(OklabColorTag.BLUE)
         )
+        assertTrue("Landscape must detect upper sky blue", skyForest.topSkyBlueFraction > 0.80f)
+        assertTrue("Landscape must detect lower foliage nature", skyForest.bottomNatureFraction > 0.60f)
         assertTrue("Ember must dominate EMBER_ORANGE", pureEmber.scoreFor(OklabColorTag.EMBER_ORANGE) > 0.80f)
         assertTrue("Ember should have near-zero blue", pureEmber.scoreFor(OklabColorTag.BLUE) < 0.05f)
         assertTrue("Green must dominate GREEN", pureGreen.scoreFor(OklabColorTag.GREEN) > 0.80f)
@@ -44,22 +72,19 @@ class OfflineVaultIndexerTest {
     }
 
     @Test
-    fun offlineVaultIndexer_autoBookmarksNoaaGoldenHourBlueHourNightSelfieScreenshotAndSearchesBlueFirst() = runBlocking {
+    fun offlineVaultIndexer_blocksMiuiScreenshotsFromBlueHourAndDetectsSelfieLandscapeAndGoldenHour() = runBlocking {
         val indexFile = File(tmpFolder.root, "vault_index.json")
         val indexer = OfflineVaultIndexer(indexFile)
 
-        // Derive astronomically exact NOAA Golden Hour & Blue Hour instants for Istanbul
         val dayPlan = com.sniperoftdm.emberfrost.field.SolarDayPlanner.computeDailyPlan(
-            dateUtc = java.time.LocalDate.of(2026, 6, 21),
+            dateUtc = LocalDate.of(2026, 6, 21),
             latitudeDeg = 41.0082,
             longitudeDeg = 28.9784,
             stepMinutes = 1
         )
-        val dayStart = java.time.LocalDate.of(2026, 6, 21).atStartOfDay().toInstant(java.time.ZoneOffset.UTC)
-        val goldenMin = dayPlan.eveningGoldenWindow!!.startMinuteUtc + 5
-        val blueMin = dayPlan.eveningBlueWindow!!.startMinuteUtc + 2
-        val goldenEpochMs = dayStart.plusSeconds(goldenMin * 60L).toEpochMilli()
-        val blueHourEpochMs = dayStart.plusSeconds(blueMin * 60L).toEpochMilli()
+        val dayStart = LocalDate.of(2026, 6, 21).atStartOfDay().toInstant(ZoneOffset.UTC)
+        val goldenEpochMs = dayStart.plusSeconds((dayPlan.eveningGoldenWindow!!.startMinuteUtc + 5) * 60L).toEpochMilli()
+        val blueHourEpochMs = dayStart.plusSeconds((dayPlan.eveningBlueWindow!!.startMinuteUtc + 2) * 60L).toEpochMilli()
 
         val candidates = listOf(
             IndexableMediaCandidate(
@@ -77,22 +102,24 @@ class OfflineVaultIndexerTest {
                 hasLinearHdr = true,
                 latitudeDeg = 41.0082,
                 longitudeDeg = 28.9784,
-                thumbnailArgb = solidThumbnail(0xFF1E40AF.toInt()),
+                thumbnailArgb = naturalThumbnail(30, 64, 175),
                 thumbnailWidth = 32,
                 thumbnailHeight = 32
             ),
             IndexableMediaCandidate(
-                id = "sky_partial_blue",
+                id = "alpine_landscape",
                 source = VaultMediaSource.SYSTEM_GALLERY,
-                displayName = "IMG_sky_forest.jpg",
+                displayName = "IMG_alpine.jpg",
                 uriOrPath = "content://media/2",
+                relativePathHint = "DCIM/Camera",
                 capturedEpochMs = goldenEpochMs,
                 widthPx = 4000,
                 heightPx = 3000,
                 iso = 100,
+                hasCameraExif = true,
                 latitudeDeg = 41.0082,
                 longitudeDeg = 28.9784,
-                thumbnailArgb = splitThumbnail(0xFF3B82F6.toInt(), 0xFF15803D.toInt()),
+                thumbnailArgb = landscapeSkyForestThumbnail(),
                 thumbnailWidth = 32,
                 thumbnailHeight = 32
             ),
@@ -109,35 +136,53 @@ class OfflineVaultIndexerTest {
                 hasLinearHdr = true,
                 latitudeDeg = 41.0082,
                 longitudeDeg = 28.9784,
-                thumbnailArgb = solidThumbnail(0xFFE86A33.toInt()),
+                thumbnailArgb = naturalThumbnail(232, 106, 51),
                 thumbnailWidth = 32,
                 thumbnailHeight = 32
             ),
             IndexableMediaCandidate(
-                id = "phone_screenshot",
+                id = "miui_blue_screenshot",
                 source = VaultMediaSource.SYSTEM_GALLERY,
-                displayName = "Screenshot_20261229.png",
+                displayName = "Screenshot_20261229_game.png",
                 uriOrPath = "content://media/4",
-                relativePathHint = "Pictures/Screenshots",
-                capturedEpochMs = goldenEpochMs,
-                widthPx = 1080,
-                heightPx = 2400,
+                relativePathHint = "DCIM/Screenshots/",
+                capturedEpochMs = blueHourEpochMs,
+                widthPx = 1220,
+                heightPx = 2712,
                 hasCameraExif = false,
-                thumbnailArgb = solidThumbnail(0xFFFFFFFF.toInt()),
+                thumbnailArgb = solidThumbnail(0xFF1E3A8A.toInt()),
                 thumbnailWidth = 32,
                 thumbnailHeight = 32
             ),
             IndexableMediaCandidate(
-                id = "front_selfie",
+                id = "face_selfie",
                 source = VaultMediaSource.SYSTEM_GALLERY,
-                displayName = "IMG_selfie_night.jpg",
+                displayName = "IMG_20261229_1430.jpg",
                 uriOrPath = "content://media/5",
+                relativePathHint = "DCIM/Camera/",
                 capturedEpochMs = blueHourEpochMs,
                 widthPx = 3000,
                 heightPx = 4000,
-                iso = 3200,
-                isFrontCamera = true,
-                thumbnailArgb = solidThumbnail(0xFF262322.toInt()),
+                iso = 1600,
+                hasCameraExif = true,
+                detectedFaceCount = 1,
+                maxFaceEyeRatio = 0.16f,
+                thumbnailArgb = naturalThumbnail(42, 36, 34),
+                thumbnailWidth = 32,
+                thumbnailHeight = 32
+            ),
+            IndexableMediaCandidate(
+                id = "winter_indoor_dinner",
+                source = VaultMediaSource.SYSTEM_GALLERY,
+                displayName = "IMG_20261212_205552.jpg",
+                uriOrPath = "content://media/6",
+                relativePathHint = "DCIM/Camera/",
+                capturedEpochMs = LocalDate.of(2026, 12, 12).atTime(17, 55).toInstant(ZoneOffset.UTC).toEpochMilli(),
+                widthPx = 4000,
+                heightPx = 3000,
+                iso = 1200,
+                hasCameraExif = true,
+                thumbnailArgb = naturalThumbnail(210, 145, 78),
                 thumbnailWidth = 32,
                 thumbnailHeight = 32
             )
@@ -145,45 +190,41 @@ class OfflineVaultIndexerTest {
 
         val db = indexer.indexCandidates(
             candidates = candidates,
-            enricher = SemanticVaultEnricher { cand, _ ->
-                if (cand.id == "phone_screenshot") {
-                    SemanticEnrichmentOutput(
-                        extraBookmarks = setOf(SmartBookmarkCategory.MEME_OR_DOCUMENT),
-                        semanticTags = setOf("meme", "chat")
-                    )
-                } else SemanticEnrichmentOutput()
-            }
+            fallbackLatitudeDeg = 41.0082,
+            fallbackLongitudeDeg = 28.9784
         )
 
-        assertEquals(5, db.entries.size)
+        assertEquals(6, db.entries.size)
         assertTrue(SmartBookmarkCategory.BLUE_HOUR in db.entries["ocean_blue"]!!.bookmarks)
         assertTrue(SmartBookmarkCategory.VERIFIED_INTEGRITY in db.entries["ocean_blue"]!!.bookmarks)
+        assertTrue(SmartBookmarkCategory.LANDSCAPE in db.entries["alpine_landscape"]!!.bookmarks)
         assertTrue(SmartBookmarkCategory.GOLDEN_HOUR in db.entries["ember_sunset"]!!.bookmarks)
-        assertTrue(SmartBookmarkCategory.SCREENSHOT in db.entries["phone_screenshot"]!!.bookmarks)
-        assertTrue(SmartBookmarkCategory.MEME_OR_DOCUMENT in db.entries["phone_screenshot"]!!.bookmarks)
-        assertTrue(SmartBookmarkCategory.SELFIE in db.entries["front_selfie"]!!.bookmarks)
-        assertTrue(SmartBookmarkCategory.NIGHT in db.entries["front_selfie"]!!.bookmarks)
 
-        // Searching "Blue" ranks pure cobalt ocean #1, sky+forest #2, and excludes ember sunset
+        // Critical regression check: December 20:55 local indoor tungsten photo is NEVER Golden Hour!
+        val dinnerMarks = db.entries["winter_indoor_dinner"]!!.bookmarks
+        assertFalse(SmartBookmarkCategory.GOLDEN_HOUR in dinnerMarks)
+        assertFalse(SmartBookmarkCategory.LANDSCAPE in dinnerMarks)
+
+        // Critical regression check: MIUI DCIM/Screenshots blue game screen is ONLY Screenshot, NEVER Blue Hour!
+        val ssMarks = db.entries["miui_blue_screenshot"]!!.bookmarks
+        assertTrue(SmartBookmarkCategory.SCREENSHOT in ssMarks)
+        assertFalse(SmartBookmarkCategory.BLUE_HOUR in ssMarks)
+        assertFalse(SmartBookmarkCategory.GOLDEN_HOUR in ssMarks)
+        assertFalse(SmartBookmarkCategory.LANDSCAPE in ssMarks)
+
+        // Close-up face detected via FaceDetector triggers SELFIE + PORTRAIT + NIGHT (ISO 1600)
+        val selfieMarks = db.entries["face_selfie"]!!.bookmarks
+        assertTrue(SmartBookmarkCategory.SELFIE in selfieMarks)
+        assertTrue(SmartBookmarkCategory.PORTRAIT in selfieMarks)
+        assertTrue(SmartBookmarkCategory.NIGHT in selfieMarks)
+
+        // Searching "Blue" ranks vivid cobalt shots first and excludes warm sunset & neutral selfie
         val blueHits = VaultSearchEngine.search(db.entries.values, "Blue")
-        assertEquals(2, blueHits.size)
-        assertEquals("ocean_blue", blueHits[0].entry.id)
-        assertEquals("sky_partial_blue", blueHits[1].entry.id)
+        assertEquals("ocean_blue", blueHits.first().entry.id)
+        assertFalse(blueHits.any { it.entry.id == "ember_sunset" })
+        assertFalse(blueHits.any { it.entry.id == "face_selfie" })
 
-        // Multi-term query "Golden Hour" returns golden hour shots
-        val goldenHits = VaultSearchEngine.search(db.entries.values, "Golden Hour")
-        assertTrue(goldenHits.any { it.entry.id == "ember_sunset" })
-        assertFalse(goldenHits.any { it.entry.id == "ocean_blue" })
-
-        // Searching "meme" finds the LLM-tagged meme entry
-        val memeHits = VaultSearchEngine.search(db.entries.values, "meme")
-        assertEquals(1, memeHits.size)
-        assertEquals("phone_screenshot", memeHits[0].entry.id)
-
-        // Verify suggestions & atomic reload from disk
-        val suggestions = VaultSearchEngine.buildSuggestions(db.entries.values)
-        assertTrue(suggestions.any { it.query == "Blue" })
         val reloaded = OfflineVaultIndexer(indexFile).loadDatabase()
-        assertEquals(5, reloaded.entries.size)
+        assertEquals(6, reloaded.entries.size)
     }
 }

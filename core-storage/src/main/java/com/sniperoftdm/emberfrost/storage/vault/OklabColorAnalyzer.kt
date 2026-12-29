@@ -35,9 +35,20 @@ object OklabColorAnalyzer {
         var extremeLumaPixels = 0
         var totalChromaticWeight = 0.0
 
+        val topLimitY = (height * 0.35f).toInt().coerceAtLeast(1)
+        var topPixelTotal = 0
+        var topSkyBluePixels = 0
+        var topSkyWarmPixels = 0
+        var bottomPixelTotal = 0
+        var bottomNaturePixels = 0
+
         val lumaBuf = FloatArray(n)
 
         for (i in 0 until n) {
+            val rowY = i / width
+            val inTopBand = rowY < topLimitY
+            if (inTopBand) topPixelTotal++ else bottomPixelTotal++
+
             val px = pixels[i]
             val r8 = (px ushr 16) and 0xFF
             val g8 = (px ushr 8) and 0xFF
@@ -85,6 +96,20 @@ object OklabColorAnalyzer {
                 }
 
                 val tag = classifyHueDegrees(hueDeg)
+                if (inTopBand) {
+                    if ((tag == OklabColorTag.BLUE || tag == OklabColorTag.CYAN_TEAL) && okL in 0.20f..0.92f) {
+                        topSkyBluePixels++
+                    } else if ((tag == OklabColorTag.EMBER_ORANGE || tag == OklabColorTag.GOLD_YELLOW) && okL in 0.28f..0.88f) {
+                        topSkyWarmPixels++
+                    }
+                } else {
+                    if (tag == OklabColorTag.GREEN || tag == OklabColorTag.CYAN_TEAL ||
+                        (tag == OklabColorTag.BLUE && okL < 0.65f) ||
+                        (tag == OklabColorTag.GOLD_YELLOW && okL in 0.22f..0.62f)
+                    ) {
+                        bottomNaturePixels++
+                    }
+                }
                 val idx = tag.ordinal
                 // Weight by saturation strength + pixel area so vibrant blue ranks higher than muddy tint
                 val w = (0.35f + (chroma / 0.16f).coerceIn(0f, 1.4f))
@@ -156,7 +181,10 @@ object OklabColorAnalyzer {
             dominantSwatchesRgb = swatches,
             edgeBimodalScore = (extremeLumaPixels * invN).toFloat(),
             flatAreaFraction = if (neighborChecks > 0) flatCount.toFloat() / neighborChecks.toFloat() else 0f,
-            skinToneFraction = (skinPixels * invN).toFloat()
+            skinToneFraction = (skinPixels * invN).toFloat(),
+            topSkyBlueFraction = if (topPixelTotal > 0) topSkyBluePixels.toFloat() / topPixelTotal.toFloat() else 0f,
+            topSkyWarmFraction = if (topPixelTotal > 0) topSkyWarmPixels.toFloat() / topPixelTotal.toFloat() else 0f,
+            bottomNatureFraction = if (bottomPixelTotal > 0) bottomNaturePixels.toFloat() / bottomPixelTotal.toFloat() else 0f
         )
     }
 

@@ -49,7 +49,10 @@ data class OklabColorProfile(
     val dominantSwatchesRgb: List<Int> = emptyList(),
     val edgeBimodalScore: Float = 0.0f,
     val flatAreaFraction: Float = 0.0f,
-    val skinToneFraction: Float = 0.0f
+    val skinToneFraction: Float = 0.0f,
+    val topSkyBlueFraction: Float = 0.0f,
+    val topSkyWarmFraction: Float = 0.0f,
+    val bottomNatureFraction: Float = 0.0f
 ) {
     fun scoreFor(tag: OklabColorTag): Float = colorScores[tag] ?: 0.0f
 }
@@ -72,6 +75,10 @@ data class VaultMediaEntry(
     val exposureTimeNs: Long? = null,
     val isFrontCamera: Boolean = false,
     val hasCameraExif: Boolean = true,
+    val detectedFaceCount: Int = 0,
+    val maxFaceEyeRatio: Float = 0.0f,
+    val cameraModel: String? = null,
+    val focalLengthMm: Float? = null,
     val hasP1IntegrityProof: Boolean = false,
     val hasLinearHdr: Boolean = false,
     val hasRawDng: Boolean = false,
@@ -87,10 +94,14 @@ data class VaultMediaEntry(
 
 @Serializable
 data class VaultIndexDatabase(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val lastFullScanEpochMs: Long = 0L,
     val entries: Map<String, VaultMediaEntry> = emptyMap()
-)
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 3
+    }
+}
 
 data class VaultIndexProgress(
     val isScanning: Boolean = false,
