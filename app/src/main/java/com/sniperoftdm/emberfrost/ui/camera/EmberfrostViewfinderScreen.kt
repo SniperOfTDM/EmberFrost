@@ -1,11 +1,17 @@
 package com.sniperoftdm.emberfrost.ui.camera
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.hardware.camera2.CameraCharacteristics
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,14 +26,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.Lock
@@ -57,13 +66,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -79,16 +91,23 @@ import com.sniperoftdm.emberfrost.ml.HardwareTier
 import com.sniperoftdm.emberfrost.ml.HardwareTierReport
 import com.sniperoftdm.emberfrost.root.HardwareTelemetrySnapshot
 import com.sniperoftdm.emberfrost.root.ReadOnlyTelemetryCollector
+import com.sniperoftdm.emberfrost.storage.export.ExportFormat
+import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaGuard
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
+import com.sniperoftdm.emberfrost.ui.astro.OfflineDeviceLocationHelper
 import com.sniperoftdm.emberfrost.ui.components.FalseColorIreLegendBar
 import com.sniperoftdm.emberfrost.ui.components.LiveHistogramCanvas
 import com.sniperoftdm.emberfrost.ui.components.TactileSteppedRulerDial
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.util.Locale
+import kotlin.math.abs
 
 private enum class ActiveManualDial(val label: String) {
     ISO("ISO"),
@@ -104,7 +123,7 @@ private val SHUTTER_STEPS_NS = listOf(
     8_000_000L, 16_666_667L, 33_333_333L, 66_666_667L, 125_000_000L,
     250_000_000L, 500_000_000L, 1_000_000_000L
 )
-private val EV_STEPS = (-9..9).toList() // 1/3 EV stops (-3.0 .. +3.0 EV)
+private val EV_STEPS = (-9..9).toList()
 private val KELVIN_STEPS = listOf(2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7200, 8000, 9000)
 
 private data class QuickLookPreset(
@@ -123,17 +142,20 @@ private val QUICK_LOOKS = listOf(
 )
 
 /**
- * Hybrid Flagship Viewfinder (Q5-C):
- *   - Default: Clean Leica/Halide/Sony Mirrorless Precision layout.
- *   - 1-Tap "HUD Pro" (or swipe up): Full Cinema monitoring (256-bin histogram, Zebra stripes,
- *     11-Zone False Color IRE + legend, 3-color Focus Peaking, 4x Focus Loupe, RAW16 disk quota,
- *     and R7 read-only telemetry strip).
- *   - Single tap on preview toggles Pure Viewfinder mode.
+ * Clean 3-Band Edge-to-Edge Hybrid Flagship Viewfinder (Q5-C):
+ *   - Top Studio Bar strictly clear of status bar / punch-hole (statusBarsPadding)
+ *   - Center Undistorted Rounded-Corner Viewfinder Viewport (zero vertical stretch + non-overlapping zoom rail)
+ *   - Bottom Control Deck strictly clear of system gesture bar (navigationBarsPadding)
+ *   - End-to-end real JPEG + 16-bit DNG + C2PA APP11 capture wired into ScenePacketStore & MediaStore
  */
 @Composable
 fun EmberfrostViewfinderScreen(
     hasCameraPermission: Boolean,
     tierReport: HardwareTierReport,
+    packetStore: ScenePacketStore,
+    defaultExportFormat: ExportFormat,
+    publishExportsToGallery: Boolean,
+    embedC2paIntegrityProof: Boolean,
     leftHandedErgonomics: Boolean,
     defaultCinemaHudPro: Boolean,
     hapticsEnabled: Boolean,
@@ -143,7 +165,7 @@ fun EmberfrostViewfinderScreen(
     onOpenVault: () -> Unit,
     onOpenAstroCompass: () -> Unit,
     onOpenSettings: () -> Unit,
-    onBurstTriggered: (EmberfrostCaptureMode, Int) -> Unit
+    onPhotoSaved: (SavedCaptureResult) -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -175,24 +197,97 @@ fun EmberfrostViewfinderScreen(
     var selfTimer by remember { mutableStateOf(SelfTimerMode.OFF) }
     var countdownSeconds by remember { mutableIntStateOf(0) }
     var tapFocusPoint by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var shutterFlashTrigger by remember { mutableStateOf(false) }
+    var savedToastMessage by remember { mutableStateOf<String?>(null) }
+    var lastThumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     var monitorState by remember { mutableStateOf(PreviewMonitorState(lutStrength = 0.0f)) }
     var hwTelemetry by remember { mutableStateOf(HardwareTelemetrySnapshot()) }
 
-    val quotaGuard = remember { StorageQuotaGuard() }
-    val quotaDecision = remember(telemetry.statusMessage) {
-        quotaGuard.evaluateForRoot(java.io.File(context.filesDir, "scenes"), 4000, 3000, 8)
-    }
-    val solarSnapshot = remember {
-        NoaaSolarCalculator.calculate(Instant.now(), 41.0082, 28.9784)
+    val flashAlpha by animateFloatAsState(
+        targetValue = if (shutterFlashTrigger) 0.72f else 0f,
+        animationSpec = tween(durationMillis = 120),
+        label = "shutterFlash"
+    )
+
+    LaunchedEffect(shutterFlashTrigger) {
+        if (shutterFlashTrigger) {
+            delay(130L)
+            shutterFlashTrigger = false
+        }
     }
 
-    // Sync GLES 3.2 preview monitor uniforms whenever state changes
+    LaunchedEffect(savedToastMessage) {
+        if (savedToastMessage != null) {
+            delay(2800L)
+            savedToastMessage = null
+        }
+    }
+
+    // Wire zero-stretch camera preview dimensions & end-to-end capture saver!
+    DisposableEffect(cameraController, previewRenderer, defaultExportFormat, publishExportsToGallery, embedC2paIntegrityProof, selectedLook) {
+        cameraController.onPreviewSizeSelected = { w, h, orient ->
+            previewRenderer.setCameraPreviewDimensions(w, h, orient)
+        }
+        cameraController.onBurstArtifactCaptured = { artifact ->
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        BurstCapturePersistenceManager.persistCapture(
+                            context = context.applicationContext,
+                            packetStore = packetStore,
+                            artifact = artifact,
+                            preferredFormat = defaultExportFormat,
+                            embedC2paProof = embedC2paIntegrityProof,
+                            publishToGallery = publishExportsToGallery,
+                            activeLutId = selectedLook.id,
+                            activeLutStrength = monitorState.lutStrength
+                        )
+                    }.getOrNull()
+                }
+                if (saved != null) {
+                    savedToastMessage = saved.summaryMessage
+                    saved.savedJpegPath?.let { path ->
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = 16 }
+                                BitmapFactory.decodeFile(path, opts)
+                            }.getOrNull()
+                        }?.let { bmp -> lastThumbBitmap = bmp }
+                    }
+                    onPhotoSaved(saved)
+                } else {
+                    savedToastMessage = "Capture save failed"
+                }
+            }
+        }
+        onDispose { }
+    }
+
+    val quotaGuard = remember { StorageQuotaGuard() }
+    val quotaDecision = remember(telemetry.statusMessage) {
+        quotaGuard.evaluateForRoot(File(context.filesDir, "scenes"), 4000, 3000, 8)
+    }
+
+    // Real device offline GPS + local timezone for accurate solar readout!
+    val deviceLoc = remember { OfflineDeviceLocationHelper.resolveOrFallback(context) }
+    val solarSnapshot = remember(deviceLoc) {
+        NoaaSolarCalculator.calculate(Instant.now(), deviceLoc.latitudeDeg, deviceLoc.longitudeDeg)
+    }
+
+    // Sync GLES 3.2 preview monitor uniforms
     LaunchedEffect(monitorState) {
         previewRenderer.applyMonitorState(monitorState)
     }
 
-    // Refresh R7 read-only telemetry every 2.5s only when Cinema HUD Pro is active
+    // Upload real 17^3 OKLab preset LUT whenever user selects a Quick Look
+    LaunchedEffect(selectedLook.id) {
+        val lutShorts = withContext(Dispatchers.Default) {
+            QuickLookLutFactory.buildRgba16fForPreset(selectedLook.id)
+        }
+        previewRenderer.uploadLutRgba16f(lutShorts, QuickLookLutFactory.PREVIEW_LUT_SIZE)
+    }
+
     LaunchedEffect(hudDensity, showTelemetryStripR7) {
         while (hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO && showTelemetryStripR7) {
             hwTelemetry = ReadOnlyTelemetryCollector.sample(context)
@@ -210,8 +305,11 @@ fun EmberfrostViewfinderScreen(
     fun executeShutter() {
         if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         if (selfTimer == SelfTimerMode.OFF) {
+            shutterFlashTrigger = true
             val plan = cameraController.triggerBracketedRawBurst()
-            onBurstTriggered(telemetry.captureMode, plan?.directives?.size ?: 3)
+            if (plan == null) {
+                savedToastMessage = "Camera warming up — try again"
+            }
         } else if (countdownSeconds == 0) {
             scope.launch {
                 for (sec in selfTimer.seconds downTo 1) {
@@ -219,120 +317,34 @@ fun EmberfrostViewfinderScreen(
                     delay(1000L)
                 }
                 countdownSeconds = 0
-                val plan = cameraController.triggerBracketedRawBurst()
-                onBurstTriggered(telemetry.captureMode, plan?.directives?.size ?: 3)
+                shutterFlashTrigger = true
+                cameraController.triggerBracketedRawBurst()
             }
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(hudDensity) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount < -28f && hudDensity == ViewfinderHudDensity.MIRRORLESS_PRECISION) {
-                        hudDensity = ViewfinderHudDensity.CINEMA_HUD_PRO
-                    } else if (dragAmount > 28f && hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO) {
-                        hudDensity = ViewfinderHudDensity.MIRRORLESS_PRECISION
-                    }
-                }
-            }
+            .background(EmberfrostColors.ObsidianBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        // 1. Live 60 FPS GLES 3.2 OES -> 33^3 LUT + Zebra + False Color + 3-Color Peaking + Loupe
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(hudDensity) {
-                    detectTapGestures(
-                        onTap = { offset ->
-                            val nx = (offset.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
-                            val ny = (offset.y / size.height.toFloat()).coerceIn(0.05f, 0.95f)
-                            tapFocusPoint = Pair(nx, ny)
-                            cameraController.setTapMetering(nx, ny)
-                            monitorState = monitorState.copy(focusLoupeCenterX = nx, focusLoupeCenterY = ny)
-                        },
-                        onDoubleTap = {
-                            hudDensity = if (hudDensity == ViewfinderHudDensity.PURE_VIEWFINDER) {
-                                ViewfinderHudDensity.MIRRORLESS_PRECISION
-                            } else {
-                                ViewfinderHudDensity.PURE_VIEWFINDER
-                            }
-                        }
-                    )
-                },
-            factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            previewRenderer.start(
-                                outputSurface = holder.surface,
-                                width = width.coerceAtLeast(1080),
-                                height = height.coerceAtLeast(1920)
-                            ) { surfaceTexture ->
-                                cameraController.start(surfaceTexture)
-                            }
-                        }
-
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            previewRenderer.updateViewport(width, height)
-                        }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            cameraController.stop()
-                            previewRenderer.stop()
-                        }
-                    })
-                }
-            }
-        )
-
-        // 2. Optical Framing Guides, N7 Horizon Level & Focus Reticle
-        ViewfinderOpticalOverlays(
-            guideMode = guideMode,
-            rollDeg = telemetry.horizonTilt.rollDeg,
-            isTiltedAlert = telemetry.horizonTilt.isTiltedAlert,
-            tapFocusNormalized = tapFocusPoint,
-            aeLocked = telemetry.manualControl.aeLocked,
-            showFullGuides = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER
-        )
-
-        // Self-timer big countdown badge
-        if (countdownSeconds > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(96.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xBB06080D))
-                    .border(2.dp, EmberfrostColors.EmberPrimary, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "$countdownSeconds",
-                    color = EmberfrostColors.TextPrimary,
-                    fontSize = 42.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-        }
-
-        // 3. Top Precision Telemetry & Cinema HUD Pro Deck
+        // =========================================================================
+        // BAND 1: TOP PRECISION BAR (Strictly clear of status bar & camera cutout!)
+        // =========================================================================
         AnimatedVisibility(
             visible = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER,
             enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
+            exit = fadeOut()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0x9E06080D))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .background(EmberfrostColors.ObsidianBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // Slim Mirrorless Header Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,13 +352,15 @@ fun EmberfrostViewfinderScreen(
                 ) {
                     val isCinemaPro = hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val rawTag = if (telemetry.capability?.supportsThreeSurfaceRawSession == true) "RAW16" else "YUV"
-                        TelemetryBadge(rawTag, EmberfrostColors.EmberPrimary)
                         TelemetryBadge(
-                            text = if (isCinemaPro) "HUD PRO" else "MIRRORLESS",
+                            text = if (telemetry.isRawCaptureActive) "RAW+JPG" else "JPEG",
+                            accent = EmberfrostColors.EmberPrimary
+                        )
+                        TelemetryBadge(
+                            text = if (isCinemaPro) "HUD PRO" else "PRO HUD",
                             accent = if (isCinemaPro) EmberfrostColors.FrostCyan else EmberfrostColors.TextSecondary,
                             onClick = {
                                 hudDensity = if (isCinemaPro) {
@@ -357,22 +371,25 @@ fun EmberfrostViewfinderScreen(
                             }
                         )
                         TelemetryBadge(
-                            text = "${solarSnapshot.lightBand.name.replace('_', ' ')} ${"%.0f°".format(solarSnapshot.elevationDeg)}",
+                            text = "${solarSnapshot.lightBand.name.substringBefore('_')} ${"%.0f°".format(solarSnapshot.elevationDeg)}",
                             accent = EmberfrostColors.AmberWarn,
                             onClick = onOpenAstroCompass
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(
                             onClick = { guideMode = guideMode.next() },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.GridOn,
                                 contentDescription = "Framing Guide",
                                 tint = if (guideMode == FramingGuideMode.NONE) EmberfrostColors.TextMuted else EmberfrostColors.TextPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
@@ -380,35 +397,35 @@ fun EmberfrostViewfinderScreen(
                                 val nextOrd = (selfTimer.ordinal + 1) % SelfTimerMode.entries.size
                                 selfTimer = SelfTimerMode.entries[nextOrd]
                             },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.Timer,
                                 contentDescription = "Self Timer",
                                 tint = if (selfTimer == SelfTimerMode.OFF) EmberfrostColors.TextMuted else EmberfrostColors.EmberPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                        IconButton(onClick = onOpenAstroCompass, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onOpenAstroCompass, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 Icons.Outlined.Explore,
                                 contentDescription = "Sun Compass",
                                 tint = EmberfrostColors.AmberWarn,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 Icons.Outlined.Settings,
                                 contentDescription = "Settings",
                                 tint = EmberfrostColors.TextSecondary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
                 }
 
-                // Live Exposure Readout + M1 Bracket Recipe + Horizon Tilt
+                // Live Exposure & Bracket Readout
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -432,7 +449,7 @@ fun EmberfrostViewfinderScreen(
                     }
                 }
 
-                // Expanded Cinema Pro HUD Tools (Histogram, Zebra, False Color, 3-Color Peaking, Quota, R7)
+                // Expanded Cinema Pro HUD (Histogram, Zebra, False Color, 3-Color Peaking, Quota, R7)
                 AnimatedVisibility(visible = hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -452,16 +469,14 @@ fun EmberfrostViewfinderScreen(
                                     label = "ZEBRA 95%",
                                     active = monitorState.zebraEnabled,
                                     accent = EmberfrostColors.AmberWarn
-                                ) {
-                                    monitorState = monitorState.copy(zebraEnabled = !monitorState.zebraEnabled)
-                                }
+                                ) { monitorState = monitorState.copy(zebraEnabled = !monitorState.zebraEnabled) }
+
                                 MonitorToggleChip(
                                     label = "FALSE IRE",
                                     active = monitorState.falseColorEnabled,
                                     accent = EmberfrostColors.FrostCyan
-                                ) {
-                                    monitorState = monitorState.copy(falseColorEnabled = !monitorState.falseColorEnabled)
-                                }
+                                ) { monitorState = monitorState.copy(falseColorEnabled = !monitorState.falseColorEnabled) }
+
                                 MonitorToggleChip(
                                     label = if (monitorState.focusPeakingEnabled) {
                                         "PEAK ${monitorState.focusPeakingColor.label.uppercase()}"
@@ -472,7 +487,7 @@ fun EmberfrostViewfinderScreen(
                                     if (!monitorState.focusPeakingEnabled) {
                                         monitorState = monitorState.copy(focusPeakingEnabled = true)
                                     } else {
-                                        val nextIdx = (monitorState.focusPeakingColor.ordinal + 1)
+                                        val nextIdx = monitorState.focusPeakingColor.ordinal + 1
                                         if (nextIdx >= FocusPeakingColor.entries.size) {
                                             monitorState = monitorState.copy(
                                                 focusPeakingEnabled = false,
@@ -492,7 +507,6 @@ fun EmberfrostViewfinderScreen(
                             FalseColorIreLegendBar()
                         }
 
-                        // RAW16 Quota + R7 Read-Only Hardware Telemetry Strip (auto-hides unavailable sensors)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -502,7 +516,7 @@ fun EmberfrostViewfinderScreen(
                             val freeGb = quotaDecision.availableSpaceBytes / (1024.0 * 1024.0 * 1024.0)
                             val quotaOk = quotaDecision.status != StorageQuotaStatus.BLOCKED_QUOTA_EXCEEDED
                             TelemetryBadge(
-                                text = "RAW QUOTA ${"%.1f".format(freeGb)} GB (${quotaDecision.status.name.substringBefore('_')})",
+                                text = "RAW ${"%.1f".format(freeGb)} GB${if (quotaOk) "" else " LOW"}",
                                 accent = if (quotaOk) EmberfrostColors.EmeraldOk else EmberfrostColors.CrimsonClip
                             )
                             if (showTelemetryStripR7) {
@@ -516,66 +530,221 @@ fun EmberfrostViewfinderScreen(
             }
         }
 
-        // 4. Side Multi-Lens Optical Switcher Rail (Flippable Left/Right for Single-Thumb Ergonomics)
-        AnimatedVisibility(
-            visible = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER,
-            enter = fadeIn(),
-            exit = fadeOut(),
+        // =========================================================================
+        // BAND 2: UNDISTORTED CAMERA VIEWPORT + NON-OVERLAPPING LENS/ZOOM RAIL
+        // =========================================================================
+        Box(
             modifier = Modifier
-                .align(if (leftHandedErgonomics) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 10.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0x9906080D))
-                    .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(22.dp))
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val lenses = telemetry.availableLenses
-                if (lenses.isEmpty()) {
-                    LensPill("1×", selected = true) {}
-                } else {
-                    lenses.forEach { lens ->
-                        val selected = telemetry.activeLens?.cameraId == lens.cameraId
-                        LensPill(lens.zoomLabel, selected = selected) {
-                            if (!selected) {
-                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                cameraController.switchLens(lens.cameraId)
-                            }
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.Black)
+                .pointerInput(hudDensity) {
+                    detectVerticalDragGestures { _, dragAmount ->
+                        if (dragAmount < -32f && hudDensity == ViewfinderHudDensity.MIRRORLESS_PRECISION) {
+                            hudDensity = ViewfinderHudDensity.CINEMA_HUD_PRO
+                        } else if (dragAmount > 32f && hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO) {
+                            hudDensity = ViewfinderHudDensity.MIRRORLESS_PRECISION
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-                // N6 Zero-Hunt Infinity Lock quick pill
-                LensPill(
-                    label = "∞",
-                    selected = telemetry.manualControl.infinityLockEnabled,
-                    accent = EmberfrostColors.FrostCyan
+        ) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(hudDensity) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                val nx = (offset.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
+                                val ny = (offset.y / size.height.toFloat()).coerceIn(0.05f, 0.95f)
+                                tapFocusPoint = Pair(nx, ny)
+                                cameraController.setTapMetering(nx, ny)
+                                monitorState = monitorState.copy(focusLoupeCenterX = nx, focusLoupeCenterY = ny)
+                            },
+                            onDoubleTap = {
+                                hudDensity = if (hudDensity == ViewfinderHudDensity.PURE_VIEWFINDER) {
+                                    ViewfinderHudDensity.MIRRORLESS_PRECISION
+                                } else {
+                                    ViewfinderHudDensity.PURE_VIEWFINDER
+                                }
+                            }
+                        )
+                    },
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                previewRenderer.start(
+                                    outputSurface = holder.surface,
+                                    width = width.coerceAtLeast(1080),
+                                    height = height.coerceAtLeast(1440)
+                                ) { surfaceTexture ->
+                                    cameraController.start(surfaceTexture)
+                                }
+                            }
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                previewRenderer.updateViewport(width, height)
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                cameraController.stop()
+                                previewRenderer.stop()
+                            }
+                        })
+                    }
+                }
+            )
+
+            // Framing Guides, N7 Horizon Level & Focus Reticle
+            ViewfinderOpticalOverlays(
+                guideMode = guideMode,
+                rollDeg = telemetry.horizonTilt.rollDeg,
+                isTiltedAlert = telemetry.horizonTilt.isTiltedAlert,
+                tapFocusNormalized = tapFocusPoint,
+                aeLocked = telemetry.manualControl.aeLocked,
+                showFullGuides = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER
+            )
+
+            // Crisp shutter flash animation
+            if (flashAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White.copy(alpha = flashAlpha))
+                )
+            }
+
+            // Saved photo confirmation banner
+            savedToastMessage?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xDD06080D))
+                        .border(1.dp, EmberfrostColors.EmeraldOk, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    val next = !telemetry.manualControl.infinityLockEnabled
-                    cameraController.setInfinityLock(next)
+                    Text(
+                        text = msg,
+                        color = EmberfrostColors.EmeraldOk,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Self-timer big countdown
+            if (countdownSeconds > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(92.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC06080D))
+                        .border(2.dp, EmberfrostColors.EmberPrimary, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$countdownSeconds",
+                        color = EmberfrostColors.TextPrimary,
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+
+            // Multi-Lens / Logical Zoom Rail cleanly anchored inside viewport bottom-right/left (NEVER covered by dials!)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(if (leftHandedErgonomics) Alignment.BottomStart else Alignment.BottomEnd)
+                    .padding(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xB806080D))
+                        .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(22.dp))
+                        .padding(vertical = 6.dp, horizontal = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    val activeZoom = telemetry.manualControl.zoomRatio
+                    val zoomStops = telemetry.zoomStops
+                    if (zoomStops.isNotEmpty()) {
+                        zoomStops.forEach { stop ->
+                            val selected = abs(activeZoom - stop.zoomRatio) < 0.12f
+                            LensPill(stop.label, selected = selected) {
+                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                cameraController.setZoomRatio(stop.zoomRatio)
+                            }
+                        }
+                    } else {
+                        LensPill(telemetry.activeLens?.zoomLabel ?: "1×", selected = true) {}
+                    }
+
+                    // Front <-> Back Camera Switch Pill
+                    val otherFacing = telemetry.availableLenses.firstOrNull {
+                        it.lensFacing != telemetry.activeLens?.lensFacing
+                    }
+                    if (otherFacing != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (telemetry.activeLens?.lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+                                        EmberfrostColors.FrostCyan.copy(alpha = 0.24f)
+                                    } else Color.Transparent
+                                )
+                                .border(1.dp, EmberfrostColors.HairlineBorder, CircleShape)
+                                .clickable {
+                                    if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    cameraController.switchLens(otherFacing.cameraId)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Outlined.Cameraswitch,
+                                contentDescription = "Switch Front Back Camera",
+                                tint = EmberfrostColors.TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // N6 Zero-Hunt Infinity Lock quick pill
+                    LensPill(
+                        label = "∞",
+                        selected = telemetry.manualControl.infinityLockEnabled,
+                        accent = EmberfrostColors.FrostCyan
+                    ) {
+                        cameraController.setInfinityLock(!telemetry.manualControl.infinityLockEnabled)
+                    }
                 }
             }
         }
 
-        // 5. Bottom Control Deck (Tactile Manual Dial + Look Strip + Mode Carousel + Shutter Row)
+        // =========================================================================
+        // BAND 3: BOTTOM CONTROL DECK (Strictly above Android gesture bar!)
+        // =========================================================================
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(
-                    if (hudDensity == ViewfinderHudDensity.PURE_VIEWFINDER) Color.Transparent
-                    else Color(0xC806080D)
-                )
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .background(EmberfrostColors.ObsidianBg)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                // Active Manual Tactile Ruler Dial
+                // Smooth-Gliding Manual Ruler Dial
                 activeDial?.let { dial ->
                     ActiveManualDialPanel(
                         dial = dial,
@@ -588,13 +757,13 @@ fun EmberfrostViewfinderScreen(
                     )
                 }
 
-                // Quick Look DNA 33^3 LUT Filmstrip
+                // Live 3D LUT Quick Look Strip
                 AnimatedVisibility(visible = showLookStrip) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(EmberfrostColors.SurfaceGlass)
+                            .background(EmberfrostColors.SurfaceDark)
                             .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
@@ -651,10 +820,11 @@ fun EmberfrostViewfinderScreen(
                     }
                 }
 
-                // Compact Mirrorless Manual Control Parameter Bar (ISO | S | EV | MF | WB | AE-L)
+                // Uniform-Height Manual Control Bar (ISO | S | EV | MF | WB | AE-L)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val mc = telemetry.manualControl
                     ManualParamPill(
@@ -662,7 +832,7 @@ fun EmberfrostViewfinderScreen(
                         value = mc.manualIso?.toString() ?: "A",
                         selected = activeDial == ActiveManualDial.ISO,
                         isManual = mc.manualIso != null,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) { activeDial = if (activeDial == ActiveManualDial.ISO) null else ActiveManualDial.ISO }
 
                     ManualParamPill(
@@ -670,7 +840,7 @@ fun EmberfrostViewfinderScreen(
                         value = mc.manualExposureNs?.let { formatShutterNs(it) } ?: "A",
                         selected = activeDial == ActiveManualDial.SHUTTER,
                         isManual = mc.manualExposureNs != null,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) { activeDial = if (activeDial == ActiveManualDial.SHUTTER) null else ActiveManualDial.SHUTTER }
 
                     ManualParamPill(
@@ -678,7 +848,7 @@ fun EmberfrostViewfinderScreen(
                         value = "%+.1f".format(mc.evCompensationSteps / 3.0),
                         selected = activeDial == ActiveManualDial.EV,
                         isManual = mc.evCompensationSteps != 0,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) { activeDial = if (activeDial == ActiveManualDial.EV) null else ActiveManualDial.EV }
 
                     ManualParamPill(
@@ -690,7 +860,7 @@ fun EmberfrostViewfinderScreen(
                         },
                         selected = activeDial == ActiveManualDial.FOCUS,
                         isManual = mc.manualFocusDiopters != null || mc.infinityLockEnabled,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) {
                         val opening = activeDial != ActiveManualDial.FOCUS
                         activeDial = if (opening) ActiveManualDial.FOCUS else null
@@ -702,11 +872,13 @@ fun EmberfrostViewfinderScreen(
                         value = mc.manualKelvin?.let { "${it}K" } ?: "AWB",
                         selected = activeDial == ActiveManualDial.WB,
                         isManual = mc.manualKelvin != null,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) { activeDial = if (activeDial == ActiveManualDial.WB) null else ActiveManualDial.WB }
 
                     Box(
                         modifier = Modifier
+                            .width(44.dp)
+                            .height(52.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (mc.aeLocked) EmberfrostColors.AmberWarn.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
                             .border(
@@ -714,20 +886,19 @@ fun EmberfrostViewfinderScreen(
                                 if (mc.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.HairlineBorder,
                                 RoundedCornerShape(8.dp)
                             )
-                            .clickable { cameraController.updateManualControl { it.copy(aeLocked = !it.aeLocked) } }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                            .clickable { cameraController.updateManualControl { it.copy(aeLocked = !it.aeLocked) } },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Outlined.Lock,
                             contentDescription = "AE Lock",
                             tint = if (mc.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.TextMuted,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                // 6-Mode Computational Capture Carousel (HDR | NIGHT | FOCUS | V-ND | V-GND | PRO)
+                // 6-Mode Capture Carousel
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -768,7 +939,7 @@ fun EmberfrostViewfinderScreen(
                 }
             }
 
-            // Bottom Shutter Row (Vault Thumbnail | Ember Shutter + Burst Ring | Look DNA + Pure Toggle)
+            // Bottom Shutter Row (Vault Thumbnail | Ember Shutter + Progress Ring | Look DNA)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -777,39 +948,55 @@ fun EmberfrostViewfinderScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                    // Vault / Gallery Companion shortcut with indexed count badge
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(54.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(EmberfrostColors.SurfaceElevated)
                             .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
                             .clickable(onClick = onOpenVault),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Outlined.PhotoLibrary,
-                                contentDescription = "Open Gallery Vault",
-                                tint = EmberfrostColors.FrostCyan,
-                                modifier = Modifier.size(20.dp)
+                        if (lastThumbBitmap != null) {
+                            Image(
+                                bitmap = lastThumbBitmap!!.asImageBitmap(),
+                                contentDescription = "Last Captured Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
-                            Text(
-                                text = "$vaultCount",
-                                fontSize = 9.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = EmberfrostColors.TextSecondary
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .background(Color(0xBB06080D))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            ) {
+                                Text("$vaultCount", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = Color.White)
+                            }
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Outlined.PhotoLibrary,
+                                    contentDescription = "Open Gallery Vault",
+                                    tint = EmberfrostColors.FrostCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "$vaultCount",
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = EmberfrostColors.TextSecondary
+                                )
+                            }
                         }
                     }
                 } else {
-                    Spacer(modifier = Modifier.size(52.dp))
+                    Spacer(modifier = Modifier.size(54.dp))
                 }
 
-                // Tactile Ember Shutter Button with Multi-Frame Progress Ring
+                // Tactile Ember Shutter Button
                 Box(
                     modifier = Modifier
-                        .size(78.dp)
+                        .size(76.dp)
                         .clickable { executeShutter() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -857,10 +1044,9 @@ fun EmberfrostViewfinderScreen(
                 }
 
                 if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                    // Quick Look DNA Strip button
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(54.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (showLookStrip) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
                             .border(
@@ -887,17 +1073,18 @@ fun EmberfrostViewfinderScreen(
                         }
                     }
                 } else {
-                    Spacer(modifier = Modifier.size(52.dp))
+                    Spacer(modifier = Modifier.size(54.dp))
                 }
             }
 
             if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
                 Text(
-                    text = "${telemetry.statusMessage} · ${tierReport.tier.displayName} · Double-tap preview for Pure View",
+                    text = "${telemetry.statusMessage} · ${tierReport.tier.displayName.substringBefore('(').trim()}",
                     color = EmberfrostColors.TextMuted,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -943,7 +1130,7 @@ private fun ActiveManualDialPanel(
         }
         ActiveManualDial.SHUTTER -> {
             val curNs = mc.manualExposureNs ?: telemetry.lastExposureNs
-            val idx = SHUTTER_STEPS_NS.indices.minByOrNull { kotlin.math.abs(SHUTTER_STEPS_NS[it] - curNs) } ?: 6
+            val idx = SHUTTER_STEPS_NS.indices.minByOrNull { abs(SHUTTER_STEPS_NS[it] - curNs) } ?: 6
             TactileSteppedRulerDial(
                 label = "SHUTTER",
                 formattedValue = mc.manualExposureNs?.let { formatShutterNs(it) } ?: "AUTO (${formatShutterNs(telemetry.lastExposureNs)})",
@@ -986,7 +1173,7 @@ private fun ActiveManualDialPanel(
             val maxD = (telemetry.activeLens?.capabilities?.minimumFocusDistanceDiopters ?: 10f).coerceAtLeast(1f)
             val steps = (0..20).map { (it / 20f) * maxD }
             val curD = mc.manualFocusDiopters ?: 0f
-            val idx = steps.indices.minByOrNull { kotlin.math.abs(steps[it] - curD) } ?: 0
+            val idx = steps.indices.minByOrNull { abs(steps[it] - curD) } ?: 0
             TactileSteppedRulerDial(
                 label = "MANUAL FOCUS (4× LOUPE)",
                 formattedValue = if (mc.manualFocusDiopters == null) "CONTINUOUS AF"
@@ -1041,13 +1228,21 @@ private fun ManualParamPill(
             .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.16f) else EmberfrostColors.SurfaceElevated)
             .border(1.dp, border, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(vertical = 3.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
     ) {
-        Text(title, fontSize = 8.sp, fontFamily = FontFamily.Monospace, color = EmberfrostColors.TextMuted)
+        Text(
+            text = title,
+            fontSize = 9.sp,
+            lineHeight = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            color = EmberfrostColors.TextMuted
+        )
         Text(
             text = value,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             color = if (isManual || selected) EmberfrostColors.EmberPrimary else EmberfrostColors.TextPrimary,
@@ -1094,14 +1289,15 @@ private fun TelemetryBadge(
             .background(accent.copy(alpha = 0.14f))
             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .padding(horizontal = 7.dp, vertical = 4.dp)
     ) {
         Text(
             text = text,
             color = accent,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1
         )
     }
 }
@@ -1137,6 +1333,8 @@ private fun UnsupportedTierGuardScreen(tierReport: HardwareTierReport) {
         modifier = Modifier
             .fillMaxSize()
             .background(EmberfrostColors.ObsidianBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1162,6 +1360,8 @@ private fun CameraPermissionScreen(onRequestCameraPermission: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(EmberfrostColors.ObsidianBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {

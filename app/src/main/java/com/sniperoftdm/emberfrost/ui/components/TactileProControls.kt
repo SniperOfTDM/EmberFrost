@@ -22,8 +22,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +49,9 @@ import kotlin.math.roundToInt
 
 /**
  * Tactile horizontal stepped ruler dial (Halide / Sony Mirrorless precision style).
- * Fires a crisp haptic tick on every step crossed; double-tap resets cleanly to Auto/default.
+ *
+ * Uses rememberUpdatedState + stable pointerInput key so horizontal gliding NEVER cancels
+ * mid-drag as steps cross. Fires crisp haptic ticks on each step; double-tap resets to Auto.
  */
 @Composable
 fun TactileSteppedRulerDial(
@@ -63,8 +66,15 @@ fun TactileSteppedRulerDial(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    var dragAccumPx by remember { mutableFloatStateOf(0f) }
-    var lastIndex by remember(selectedIndex) { mutableIntStateOf(selectedIndex) }
+    val currentSelected by rememberUpdatedState(selectedIndex)
+    val currentOnSelect by rememberUpdatedState(onSelectIndex)
+    val currentOnReset by rememberUpdatedState(onResetAuto)
+    val currentHaptics by rememberUpdatedState(hapticsEnabled)
+
+    // Continuous fractional index for butter-smooth visual gliding between discrete ticks
+    var fractionalIndex by remember(stepLabels.size) { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var isDragging by remember { mutableStateOf(false) }
+    val displayPos = if (isDragging) fractionalIndex else selectedIndex.toFloat()
 
     Column(
         modifier = modifier
@@ -97,44 +107,68 @@ fun TactileSteppedRulerDial(
                 )
             }
             Text(
-                text = if (isAuto) "AUTO · drag to override" else "DOUBLE-TAP FOR AUTO",
+                text = if (isAuto) "SWIPE TO ADJUST" else "2× TAP AUTO",
                 color = EmberfrostColors.TextMuted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
-                .pointerInput(stepLabels.size, selectedIndex) {
+                .height(48.dp)
+                .pointerInput(stepLabels.size) {
                     detectTapGestures(
                         onDoubleTap = {
-                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onResetAuto()
+                            if (currentHaptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnReset()
+                        },
+                        onTap = { tapOffset ->
+                            // Tapping left or right of center steps smoothly by +/- 1
+                            if (stepLabels.isEmpty()) return@detectTapGestures
+                            val delta = if (tapOffset.x < size.width * 0.45f) -1
+                            else if (tapOffset.x > size.width * 0.55f) 1 else 0
+                            if (delta != 0) {
+                                val next = (currentSelected + delta).coerceIn(0, stepLabels.lastIndex)
+                                if (next != currentSelected) {
+                                    fractionalIndex = next.toFloat()
+                                    if (currentHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnSelect(next)
+                                }
+                            }
                         }
                     )
                 }
-                .pointerInput(stepLabels.size, selectedIndex) {
+                .pointerInput(stepLabels.size) {
+                    val pixelsPerStep = 28.dp.toPx().coerceAtLeast(36f)
                     detectHorizontalDragGestures(
-                        onDragStart = { dragAccumPx = 0f; lastIndex = selectedIndex },
-                        onHorizontalDrag = { _, dragAmount ->
-                            dragAccumPx -= dragAmount
-                            val stepPx = 22f
-                            val deltaSteps = (dragAccumPx / stepPx).roundToInt()
-                            if (deltaSteps != 0 && stepLabels.isNotEmpty()) {
-                                val next = (lastIndex + deltaSteps).coerceIn(0, stepLabels.lastIndex)
-                                if (next != lastIndex) {
-                                    lastIndex = next
-                                    dragAccumPx = 0f
-                                    if (hapticsEnabled) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    onSelectIndex(next)
+                        onDragStart = {
+                            isDragging = true
+                            fractionalIndex = currentSelected.toFloat()
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            fractionalIndex = currentSelected.toFloat()
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            fractionalIndex = currentSelected.toFloat()
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            if (stepLabels.isEmpty()) return@detectHorizontalDragGestures
+                            val nextFrac = (fractionalIndex - (dragAmount / pixelsPerStep))
+                                .coerceIn(0f, stepLabels.lastIndex.toFloat())
+                            fractionalIndex = nextFrac
+                            val snapped = nextFrac.roundToInt().coerceIn(0, stepLabels.lastIndex)
+                            if (snapped != currentSelected) {
+                                if (currentHaptics) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
+                                currentOnSelect(snapped)
                             }
                         }
                     )
@@ -142,28 +176,32 @@ fun TactileSteppedRulerDial(
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val centerX = size.width * 0.5f
-                val spacing = 14.dp.toPx()
+                val spacing = 22.dp.toPx()
                 val total = stepLabels.size.coerceAtLeast(1)
 
                 for (i in 0 until total) {
-                    val x = centerX + (i - selectedIndex) * spacing
-                    if (x < 0f || x > size.width) continue
-                    val isMajor = i % 3 == 0 || i == selectedIndex
-                    val tickHeight = if (i == selectedIndex) size.height * 0.85f
-                    else if (isMajor) size.height * 0.52f
-                    else size.height * 0.28f
+                    val x = centerX + (i - displayPos) * spacing
+                    if (x < -spacing || x > size.width + spacing) continue
+                    val distFromCenter = kotlin.math.abs(i - displayPos)
+                    val isCenter = distFromCenter < 0.5f
+                    val isMajor = i % 3 == 0 || isCenter
+                    val tickHeight = when {
+                        isCenter -> size.height * 0.72f
+                        isMajor -> size.height * 0.48f
+                        else -> size.height * 0.28f
+                    }
 
-                    val alpha = (1.0f - (kotlin.math.abs(x - centerX) / (size.width * 0.55f))).coerceIn(0.15f, 1.0f)
+                    val alpha = (1.0f - (kotlin.math.abs(x - centerX) / (size.width * 0.55f))).coerceIn(0.18f, 1.0f)
                     val color = when {
-                        i == selectedIndex -> if (isAuto) EmberfrostColors.FrostCyan else EmberfrostColors.EmberPrimary
+                        isCenter -> if (isAuto) EmberfrostColors.FrostCyan else EmberfrostColors.EmberPrimary
                         isMajor -> EmberfrostColors.TextSecondary.copy(alpha = alpha)
-                        else -> EmberfrostColors.TextMuted.copy(alpha = alpha * 0.7f)
+                        else -> EmberfrostColors.TextMuted.copy(alpha = alpha * 0.75f)
                     }
                     drawLine(
                         color = color,
                         start = Offset(x, size.height - tickHeight),
                         end = Offset(x, size.height),
-                        strokeWidth = if (i == selectedIndex) 3.dp.toPx() else 1.5.dp.toPx(),
+                        strokeWidth = if (isCenter) 3.dp.toPx() else 1.5.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
@@ -171,8 +209,8 @@ fun TactileSteppedRulerDial(
                 // Center pointer triangle
                 val pointer = Path().apply {
                     moveTo(centerX, 0f)
-                    lineTo(centerX - 5.dp.toPx(), 6.dp.toPx())
-                    lineTo(centerX + 5.dp.toPx(), 6.dp.toPx())
+                    lineTo(centerX - 6.dp.toPx(), 7.dp.toPx())
+                    lineTo(centerX + 6.dp.toPx(), 7.dp.toPx())
                     close()
                 }
                 drawPath(pointer, color = if (isAuto) EmberfrostColors.FrostCyan else EmberfrostColors.EmberPrimary)
@@ -249,7 +287,6 @@ fun LiveHistogramCanvas(
                 .height(38.dp)
         ) {
             val bins = snapshot?.bins256
-            // Quarter vertical exposure gridlines
             for (q in 1..3) {
                 val gx = size.width * (q / 4f)
                 drawLine(Color(0x28FFFFFF), Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
@@ -258,7 +295,6 @@ fun LiveHistogramCanvas(
             val maxC = (snapshot.maxBinCount.coerceAtLeast(1)).toFloat()
             val barW = size.width / 64f
 
-            // Group into 64 crisp bars for anti-aliased high-contrast studio readability
             for (g in 0 until 64) {
                 val sum = (bins[g * 4] + bins[g * 4 + 1] + bins[g * 4 + 2] + bins[g * 4 + 3]) * 0.25f
                 val h = ((sum / maxC).coerceIn(0f, 1f)) * size.height
@@ -328,6 +364,7 @@ fun SplitCurtainHandleOverlay(
     afterLabel: String = "AGX / GRADED",
     modifier: Modifier = Modifier
 ) {
+    val currentOnSplit by rememberUpdatedState(onSplitChange)
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -335,7 +372,7 @@ fun SplitCurtainHandleOverlay(
                 detectHorizontalDragGestures { change, _ ->
                     change.consume()
                     val next = (change.position.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
-                    onSplitChange(next)
+                    currentOnSplit(next)
                 }
             }
     ) {
@@ -359,14 +396,12 @@ fun SplitCurtainHandleOverlay(
                 center = Offset(splitX, cy),
                 style = Stroke(width = 2.dp.toPx())
             )
-            // Left/Right chevron arrows inside knob
             drawLine(Color.White, Offset(splitX - 8.dp.toPx(), cy), Offset(splitX - 3.dp.toPx(), cy - 5.dp.toPx()), 2.dp.toPx())
             drawLine(Color.White, Offset(splitX - 8.dp.toPx(), cy), Offset(splitX - 3.dp.toPx(), cy + 5.dp.toPx()), 2.dp.toPx())
             drawLine(Color.White, Offset(splitX + 8.dp.toPx(), cy), Offset(splitX + 3.dp.toPx(), cy - 5.dp.toPx()), 2.dp.toPx())
             drawLine(Color.White, Offset(splitX + 8.dp.toPx(), cy), Offset(splitX + 3.dp.toPx(), cy + 5.dp.toPx()), 2.dp.toPx())
         }
 
-        // Before / After corner labels
         Text(
             text = beforeLabel,
             color = EmberfrostColors.TextPrimary,
