@@ -40,6 +40,29 @@ class PreviewLutRenderer(
     @Volatile var lutStrength: Float = 1.0f
     @Volatile var focusPeakingEnabled: Boolean = false
     @Volatile var focusPeakingThreshold: Float = 0.22f
+    @Volatile var focusPeakingColor: FocusPeakingColor = FocusPeakingColor.EMBER
+    @Volatile var zebraEnabled: Boolean = false
+    @Volatile var zebraThresholdIre: Float = 0.95f
+    @Volatile var falseColorEnabled: Boolean = false
+    @Volatile var focusLoupeEnabled: Boolean = false
+    @Volatile var focusLoupeCenterX: Float = 0.5f
+    @Volatile var focusLoupeCenterY: Float = 0.5f
+    @Volatile var focusLoupeZoom: Float = 4.0f
+    private var zebraPhase: Float = 0.0f
+
+    fun applyMonitorState(state: PreviewMonitorState) {
+        lutStrength = state.lutStrength
+        focusPeakingEnabled = state.focusPeakingEnabled
+        focusPeakingThreshold = state.focusPeakingThreshold
+        focusPeakingColor = state.focusPeakingColor
+        zebraEnabled = state.zebraEnabled
+        zebraThresholdIre = state.zebraThresholdIre
+        falseColorEnabled = state.falseColorEnabled
+        focusLoupeEnabled = state.focusLoupeEnabled
+        focusLoupeCenterX = state.focusLoupeCenterX
+        focusLoupeCenterY = state.focusLoupeCenterY
+        focusLoupeZoom = state.focusLoupeZoom
+    }
 
     private var viewportW: Int = 1080
     private var viewportH: Int = 1920
@@ -145,6 +168,16 @@ class PreviewLutRenderer(
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLutStrength"), lutStrength)
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uFocusPeakingOn"), if (focusPeakingEnabled) 1 else 0)
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uPeakThreshold"), focusPeakingThreshold)
+        val pc = focusPeakingColor
+        GLES32.glUniform3f(GLES32.glGetUniformLocation(programId, "uPeakingColor"), pc.r, pc.g, pc.b)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uZebraOn"), if (zebraEnabled) 1 else 0)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uZebraThreshold"), zebraThresholdIre.coerceIn(0.65f, 0.995f))
+        zebraPhase = (zebraPhase + 0.03f) % 1.0f
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uZebraPhase"), zebraPhase)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uFalseColorOn"), if (falseColorEnabled) 1 else 0)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uLoupeOn"), if (focusLoupeEnabled) 1 else 0)
+        GLES32.glUniform2f(GLES32.glGetUniformLocation(programId, "uLoupeCenter"), focusLoupeCenterX, focusLoupeCenterY)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLoupeZoom"), focusLoupeZoom.coerceIn(2.0f, 8.0f))
         GLES32.glUniform2f(
             GLES32.glGetUniformLocation(programId, "uTexelSize"),
             1.0f / viewportW.toFloat(),
