@@ -28,6 +28,8 @@ set(CORE_SOURCES
     src/main/cpp/nature/virtual_nd.cpp
     src/main/cpp/darkroom/patchmatch_heal.cpp
     src/main/cpp/darkroom/darkroom_color_ops.cpp
+    src/main/cpp/video/smpte_timecode.cpp
+    src/main/cpp/video/isobmff_muxer_patcher.cpp
 )
 
 add_library(emberfrost_core STATIC ${CORE_SOURCES})

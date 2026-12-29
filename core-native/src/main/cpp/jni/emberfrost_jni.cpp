@@ -13,6 +13,8 @@
 #include "color/oklab_lut.hpp"
 #include "darkroom/darkroom_color_ops.hpp"
 #include "darkroom/patchmatch_heal.hpp"
+#include "video/isobmff_muxer_patcher.hpp"
+#include "video/smpte_timecode.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
 #include "math/guided_filter.hpp"
@@ -610,6 +612,65 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_buildMonotoneCurveLu
     auto lut = emberfrost::build_monotone_curve_lut_256(pts);
     std::vector<float> out(lut.begin(), lut.end());
     return make_float_array(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_formatSmpteTimecode(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jlong frameNumber,
+    jint nominalFps,
+    jboolean dropFrame
+) {
+    auto tc = emberfrost::frame_number_to_smpte(static_cast<int64_t>(frameNumber), nominalFps, dropFrame == JNI_TRUE);
+    return env->NewStringUTF(tc.format().c_str());
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_patchMp4WithTmcdAndMarkers(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray mp4Bytes,
+    jint hours,
+    jint minutes,
+    jint seconds,
+    jint frames,
+    jint nominalFps,
+    jboolean dropFrame,
+    jint durationFrames,
+    jstring reelName,
+    jstring metadataJson
+) {
+    if (mp4Bytes == nullptr) return nullptr;
+    const jsize len = env->GetArrayLength(mp4Bytes);
+    if (len < 16) return nullptr;
+    std::vector<uint8_t> src(static_cast<size_t>(len));
+    env->GetByteArrayRegion(mp4Bytes, 0, len, reinterpret_cast<jbyte*>(src.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+
+    emberfrost::IsobmffPatchConfig cfg;
+    cfg.start_timecode = emberfrost::SmpteTimecode{hours, minutes, seconds, frames, nominalFps, dropFrame == JNI_TRUE};
+    cfg.duration_frames = static_cast<uint32_t>(std::max<jint>(1, durationFrames));
+    if (reelName != nullptr) {
+        const char* r = env->GetStringUTFChars(reelName, nullptr);
+        if (r != nullptr) { cfg.reel_name = r; env->ReleaseStringUTFChars(reelName, r); }
+    }
+    if (metadataJson != nullptr) {
+        const char* m = env->GetStringUTFChars(metadataJson, nullptr);
+        if (m != nullptr) { cfg.camera_metadata_json = m; env->ReleaseStringUTFChars(metadataJson, m); }
+    }
+
+    auto res = emberfrost::patch_isobmff_with_tmcd_and_markers(src.data(), src.size(), cfg);
+    if (!res.success || res.patched_mp4.empty()) return nullptr;
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(res.patched_mp4.size()));
+    if (out != nullptr) {
+        env->SetByteArrayRegion(out, 0, static_cast<jsize>(res.patched_mp4.size()),
+                                reinterpret_cast<const jbyte*>(res.patched_mp4.data()));
+    }
+    return out;
 }
 
 } // extern "C"

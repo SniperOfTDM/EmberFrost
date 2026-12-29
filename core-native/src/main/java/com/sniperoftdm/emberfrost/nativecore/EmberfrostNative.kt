@@ -153,4 +153,28 @@ object EmberfrostNative {
 
     /** Fritsch-Carlson monotone cubic Hermite spline -> 256-entry [0..1] LUT (zero overshoot). */
     external fun buildMonotoneCurveLut256(xyFlat: FloatArray): FloatArray?
+
+    /** Exact SMPTE ST 12-1 Drop-Frame / Non-Drop-Frame formatter (`HH:MM:SS:FF` or `HH:MM:SS;FF`). */
+    external fun formatSmpteTimecode(
+        frameNumber: Long,
+        nominalFps: Int,
+        dropFrame: Boolean
+    ): String
+
+    /**
+     * Post-processes a MediaMuxer MP4 byte buffer to inject a standard QuickTime/DaVinci `moov/trak`
+     * with `hdlr.handler_type = "tmcd"` + `udta/EFMD` cinema metadata & markers.
+     */
+    external fun patchMp4WithTmcdAndMarkers(
+        mp4Bytes: ByteArray,
+        hours: Int,
+        minutes: Int,
+        seconds: Int,
+        frames: Int,
+        nominalFps: Int,
+        dropFrame: Boolean,
+        durationFrames: Int,
+        reelName: String,
+        metadataJson: String
+    ): ByteArray?
 }

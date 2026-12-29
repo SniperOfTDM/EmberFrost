@@ -11,6 +11,8 @@
 #include "color/oklab_lut.hpp"
 #include "darkroom/darkroom_color_ops.hpp"
 #include "darkroom/patchmatch_heal.hpp"
+#include "video/isobmff_muxer_patcher.hpp"
+#include "video/smpte_timecode.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
 #include "math/guided_filter.hpp"
@@ -778,6 +780,70 @@ void test_darkroom_color_ops() {
     std::cout << "[PASS] test_darkroom_color_ops\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 16: SMPTE ST 12-1 Drop-Frame & Non-Drop-Frame Timecode Exactness
+// ---------------------------------------------------------------------------
+void test_smpte_timecode() {
+    // Non-drop 24fps roundtrip: 01:02:03:12
+    SmpteTimecode ndf{1, 2, 3, 12, 24, false};
+    const int64_t fn24 = smpte_to_frame_number(ndf);
+    check_true("smpte_24_exact", fn24 == (3723LL * 24 + 12));
+    check_true("smpte_24_format", frame_number_to_smpte(fn24, 24, false).format() == "01:02:03:12");
+
+    // Drop-frame 29.97 (nominal 30): frame 1799 -> 00:00:59;29, frame 1800 -> skips ;00,;01 -> 00:01:00;02!
+    check_true("smpte_df_1799", frame_number_to_smpte(1799, 30, true).format() == "00:00:59;29");
+    check_true("smpte_df_1800_drops_2", frame_number_to_smpte(1800, 30, true).format() == "00:01:00;02");
+    // 10th minute does NOT drop frames: 00:10:00;00 == frame 17982
+    SmpteTimecode ten_min{0, 10, 0, 0, 30, true};
+    const int64_t fn10 = smpte_to_frame_number(ten_min);
+    check_true("smpte_df_10min_exact", fn10 == 17982);
+    check_true("smpte_df_10min_roundtrip", frame_number_to_smpte(fn10, 30, true).format() == "00:10:00;00");
+    std::cout << "[PASS] test_smpte_timecode\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 17: ISOBMFF Post-Process Patcher (moov/trak[tmcd] + stco fixup + markers)
+// ---------------------------------------------------------------------------
+void test_isobmff_tmcd_patcher() {
+    auto push_u32 = [](std::vector<uint8_t>& v, uint32_t x) {
+        v.push_back(static_cast<uint8_t>((x >> 24) & 0xFF));
+        v.push_back(static_cast<uint8_t>((x >> 16) & 0xFF));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFF));
+        v.push_back(static_cast<uint8_t>(x & 0xFF));
+    };
+    auto push_cc = [](std::vector<uint8_t>& v, const char cc[4]) {
+        v.insert(v.end(), cc, cc + 4);
+    };
+
+    // Synthetic minimal MP4: [ftyp(16)] + [moov(with stco pointing to mdat)] + [mdat(16)]
+    std::vector<uint8_t> mp4;
+    // ftyp (16 bytes)
+    push_u32(mp4, 16); push_cc(mp4, "ftyp"); push_cc(mp4, "mp42"); push_u32(mp4, 0);
+    // moov (28 bytes: 8 hdr + 20 stco pointing at offset 16+28+8 = 52)
+    push_u32(mp4, 28); push_cc(mp4, "moov");
+    push_u32(mp4, 20); push_cc(mp4, "stco"); push_u32(mp4, 0); push_u32(mp4, 1); push_u32(mp4, 52);
+    // mdat (16 bytes)
+    push_u32(mp4, 16); push_cc(mp4, "mdat"); push_u32(mp4, 0xDEADBEEFu); push_u32(mp4, 0xCAFEBABEu);
+
+    IsobmffPatchConfig cfg;
+    cfg.start_timecode = SmpteTimecode{10, 0, 0, 0, 24, false};
+    cfg.duration_frames = 240;
+    cfg.reel_name = "A001";
+    cfg.markers = {{1200, "Good Take"}};
+
+    auto res = patch_isobmff_with_tmcd_and_markers(mp4.data(), mp4.size(), cfg);
+    check_true("isobmff_patch_ok", res.success);
+    check_true("isobmff_moov_before_mdat", res.moov_preceded_mdat);
+    check_true("isobmff_stco_shifted", res.patched_chunk_offset_boxes == 1);
+
+    // Verify `tmcd` handler and `EFMD` marker metadata exist inside patched MP4
+    const std::string bytes_str(reinterpret_cast<const char*>(res.patched_mp4.data()), res.patched_mp4.size());
+    check_true("isobmff_contains_tmcd_handler", bytes_str.find("tmcd") != std::string::npos);
+    check_true("isobmff_contains_efmd_markers", bytes_str.find("Good Take") != std::string::npos);
+    check_true("isobmff_contains_tc_string", bytes_str.find("10:00:00:00") != std::string::npos);
+    std::cout << "[PASS] test_isobmff_tmcd_patcher\n";
+}
+
 } // namespace
 
 int main() {
@@ -796,6 +862,8 @@ int main() {
     test_dark_frame_subtraction_and_matching();
     test_patchmatch_tiled_healing();
     test_darkroom_color_ops();
+    test_smpte_timecode();
+    test_isobmff_tmcd_patcher();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";
