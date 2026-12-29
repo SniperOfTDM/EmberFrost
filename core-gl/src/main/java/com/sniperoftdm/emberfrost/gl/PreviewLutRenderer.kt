@@ -66,6 +66,17 @@ class PreviewLutRenderer(
 
     private var viewportW: Int = 1080
     private var viewportH: Int = 1920
+    @Volatile private var cameraBufferW: Int = 1920
+    @Volatile private var cameraBufferH: Int = 1440
+    @Volatile private var sensorOrientationDeg: Int = 90
+
+    fun setCameraPreviewDimensions(width: Int, height: Int, sensorOrientation: Int = 90) {
+        if (width > 0 && height > 0) {
+            cameraBufferW = width
+            cameraBufferH = height
+            sensorOrientationDeg = sensorOrientation
+        }
+    }
 
     private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(4 * 4 * 4)
         .order(ByteOrder.nativeOrder())
@@ -164,6 +175,15 @@ class PreviewLutRenderer(
         GLES32.glUseProgram(programId)
 
         GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(programId, "uTexMatrix"), 1, false, texMatrix, 0)
+        // Compute exact center-crop UV scale so preview has 1:1 geometry with ZERO stretch
+        val rotated = (sensorOrientationDeg % 180) != 0
+        val camW = if (rotated) cameraBufferH.toFloat() else cameraBufferW.toFloat()
+        val camH = if (rotated) cameraBufferW.toFloat() else cameraBufferH.toFloat()
+        val camAspect = (camW / camH.coerceAtLeast(1f)).coerceAtLeast(0.1f)
+        val viewAspect = (viewportW.toFloat() / viewportH.coerceAtLeast(1).toFloat()).coerceAtLeast(0.1f)
+        val cropX = if (camAspect > viewAspect) (viewAspect / camAspect).coerceIn(0.2f, 1.0f) else 1.0f
+        val cropY = if (viewAspect > camAspect) (camAspect / viewAspect).coerceIn(0.2f, 1.0f) else 1.0f
+        GLES32.glUniform2f(GLES32.glGetUniformLocation(programId, "uCropScale"), cropX, cropY)
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLutSize"), lutSize.toFloat())
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLutStrength"), lutStrength)
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uFocusPeakingOn"), if (focusPeakingEnabled) 1 else 0)

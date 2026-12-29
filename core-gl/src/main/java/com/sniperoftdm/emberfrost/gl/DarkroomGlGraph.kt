@@ -221,6 +221,7 @@ class DarkroomGlGraph(
                 GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, dstFbo)
                 GLES32.glUseProgram(prog)
                 GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(prog, "uTexMatrix"), 1, false, identityMat, 0)
+                GLES32.glUniform2f(GLES32.glGetUniformLocation(prog, "uCropScale"), 1f, 1f)
                 bind2d(prog, "uLinearTex", 0, srcTex)
                 bind2d(prog, "uDepthTex", 1, texDepth)
                 bind2d(prog, "uMaskTexA", 2, texMaskA)
@@ -241,6 +242,7 @@ class DarkroomGlGraph(
                 GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, dstFbo)
                 GLES32.glUseProgram(prog)
                 GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(prog, "uTexMatrix"), 1, false, identityMat, 0)
+                GLES32.glUniform2f(GLES32.glGetUniformLocation(prog, "uCropScale"), 1f, 1f)
                 bind2d(prog, "uLinearTex", 0, srcTex)
                 bind2d(prog, "uMaskTexA", 1, texMaskA)
                 bind2d(prog, "uMaskTexB", 2, texMaskB)
@@ -264,6 +266,7 @@ class DarkroomGlGraph(
                 GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, dstFbo)
                 GLES32.glUseProgram(prog)
                 GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(prog, "uTexMatrix"), 1, false, identityMat, 0)
+                GLES32.glUniform2f(GLES32.glGetUniformLocation(prog, "uCropScale"), 1f, 1f)
                 bind2d(prog, "uLinearTex", 0, srcTex)
                 bind2d(prog, "uDepthTex", 1, texDepth)
                 GLES32.glUniform2f(GLES32.glGetUniformLocation(prog, "uTexelSize"), 1f / width, 1f / height)
@@ -299,6 +302,7 @@ class DarkroomGlGraph(
 
                 GLES32.glUseProgram(halProg)
                 GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(halProg, "uTexMatrix"), 1, false, identityMat, 0)
+                GLES32.glUniform2f(GLES32.glGetUniformLocation(halProg, "uCropScale"), 1f, 1f)
                 GLES32.glUniform1f(GLES32.glGetUniformLocation(halProg, "uHalationThreshold"), vg.halationThreshold)
                 GLES32.glUniform1f(GLES32.glGetUniformLocation(halProg, "uHalationStrength"), vg.halationStrength)
 
@@ -341,6 +345,7 @@ class DarkroomGlGraph(
             GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, srgbFbo)
             GLES32.glUseProgram(agxProg)
             GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(agxProg, "uTexMatrix"), 1, false, identityMat, 0)
+            GLES32.glUniform2f(GLES32.glGetUniformLocation(agxProg, "uCropScale"), 1f, 1f)
             bind2d(agxProg, "uLinearRadianceTex", 0, srcTex)
             GLES32.glUniform1f(GLES32.glGetUniformLocation(agxProg, "uExposureScale"), 2.0.pow(config.exposureEv.toDouble()).toFloat())
             TiledGlExecutor.dispatchTiledFragmentPass(width, height, config.tileSize) { drawFullscreenQuad() }
@@ -359,6 +364,7 @@ class DarkroomGlGraph(
                 GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, outFbo)
                 GLES32.glUseProgram(lutProg)
                 GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(lutProg, "uTexMatrix"), 1, false, identityMat, 0)
+                GLES32.glUniform2f(GLES32.glGetUniformLocation(lutProg, "uCropScale"), 1f, 1f)
                 bind2d(lutProg, "uSrgbTex", 0, srgbTex)
                 GLES32.glActiveTexture(GLES32.GL_TEXTURE1)
                 GLES32.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex3d)
