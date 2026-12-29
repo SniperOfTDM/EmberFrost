@@ -13,7 +13,8 @@ android {
         consumerProguardFiles("consumer-rules.pro")
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            val dualAbi = findProperty("emberfrost.dualAbi")?.toString()?.toBoolean() == true
+            abiFilters += if (dualAbi) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a")
         }
 
         externalNativeBuild {

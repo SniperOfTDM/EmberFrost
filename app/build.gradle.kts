@@ -13,11 +13,12 @@ android {
         applicationId = "com.sniperoftdm.emberfrost"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 12
-        versionName = "1.0.1"
+        versionCode = 13
+        versionName = "1.1.0"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            val dualAbi = findProperty("emberfrost.dualAbi")?.toString()?.toBoolean() == true
+            abiFilters += if (dualAbi) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a")
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -75,6 +75,8 @@ data class LiveTelemetryState(
     val lastRollingShutterSkewNs: Long = 20_000_000L,
     val omegaRmsRadPerSec: Double = 0.0,
     val zslSharpness: Double = 0.0,
+    val focusQuality: FocusQualityReading = FocusQualityReading(),
+    val latestLumaSample64x48: ByteArray? = null,
     val infinityLock: InfinityLockConfig = InfinityLockConfig(),
     val burstProgressFraction: Float? = null,
     val isRawCaptureActive: Boolean = false,
@@ -118,6 +120,59 @@ class EmberfrostCameraController(
     private val sessionGeneration = AtomicLong(0L)
     private var imuBuffer: ImuSyncBuffer = ImuSyncBuffer(isRealtimeCameraClock = true)
     private var prevAnalyzerY: ByteArray? = null
+    private val focusQualityMeter = ContrastAfQualityMeter()
+
+    fun setMeteringMode(mode: MeteringMode) {
+        updateManualControl { it.copy(meteringMode = mode) }
+    }
+
+    fun setShutterAngle(angleDeg: Float?, fps: Float = 24f, mainsHz: MainsFrequencyHz = MainsFrequencyHz.HZ_50): ShutterAngleEvaluation? {
+        if (angleDeg == null) {
+            updateManualControl { it.copy(shutterAngleDeg = null) }
+            return null
+        }
+        val cap = activeLensProfile?.capabilities
+        val eval = ShutterAngleController.evaluate(
+            angleDeg = angleDeg,
+            fps = fps,
+            mainsHz = mainsHz,
+            omegaRmsRadSec = _telemetry.value.omegaRmsRadPerSec,
+            minExposureNs = cap?.exposureTimeRangeNs?.first ?: 100_000L,
+            maxExposureNs = cap?.maxLongExposureNs ?: 30_000_000_000L
+        )
+        updateManualControl {
+            it.copy(
+                shutterAngleDeg = eval.angleDeg,
+                manualExposureNs = eval.exposureTimeNs,
+                exposureMode = if (it.manualIso != null) ExposurePriorityMode.FULL_MANUAL else ExposurePriorityMode.SHUTTER_PRIORITY
+            )
+        }
+        return eval
+    }
+
+    fun setDirectFocusDiopter(diopters: Float) {
+        val maxD = activeLensProfile?.capabilities?.minimumFocusDistanceDiopters?.coerceAtLeast(0.1f) ?: 10f
+        updateManualControl {
+            it.copy(
+                infinityLockEnabled = false,
+                manualFocusDiopters = diopters.coerceIn(0f, maxD)
+            )
+        }
+    }
+
+    /** Samples a neutral white/gray RGB patch (0..1) and applies solved Planckian Kelvin + Tint. */
+    fun applyWbEyedropperSample(r: Float, g: Float, b: Float): WhiteBalanceSolution {
+        val sol = PlanckianWhiteBalanceSolver.sampleNeutralPatch(
+            sampleR = r,
+            sampleG = g,
+            sampleB = b,
+            colorCorrectionTransform3x3 = activeLensProfile?.capabilities?.colorCorrectionTransform3x3
+        )
+        updateManualControl {
+            it.copy(manualKelvin = sol.kelvin, manualTint = sol.duvTint)
+        }
+        return sol
+    }
     private var displayRotationDeg: Int = 0
 
     private val _telemetry = MutableStateFlow(LiveTelemetryState())
@@ -787,6 +842,24 @@ class EmberfrostCameraController(
         val liveHist = LiveHistogramSnapshot.fromYPlane(yBytes, stride = 2)
         val motion = PreShutterBracketPlanner.computeSubjectMotion(yBytes, prevAnalyzerY, w, h)
         val sharp = ZslRingBuffer.computeLaplacianVariance(yBytes, w, h, stride = 4)
+        val mc = _telemetry.value.manualControl
+        val focusQ = focusQualityMeter.analyzeLumaRoi(
+            luma = yBytes,
+            width = w,
+            height = h,
+            roiCenterNormX = mc.meteringNormalizedX ?: 0.5f,
+            roiCenterNormY = mc.meteringNormalizedY ?: 0.5f
+        )
+        // Downsample 64x48 luma thumbnail for real-time HUD Waveform without retaining 300 KB per frame
+        val thumb64x48 = ByteArray(64 * 48)
+        for (ty in 0 until 48) {
+            val sy = ((ty * h) / 48).coerceIn(0, h - 1) * w
+            val dy = ty * 64
+            for (tx in 0 until 64) {
+                val sx = ((tx * w) / 64).coerceIn(0, w - 1)
+                thumb64x48[dy + tx] = yBytes[sy + sx]
+            }
+        }
         prevAnalyzerY = yBytes
 
         val omegaRms = imuBuffer.recentOmegaRms()
@@ -806,7 +879,9 @@ class EmberfrostCameraController(
             bracketRecipe = recipe,
             histogram = liveHist,
             omegaRmsRadPerSec = omegaRms,
-            zslSharpness = sharp
+            zslSharpness = sharp,
+            focusQuality = focusQ,
+            latestLumaSample64x48 = thumb64x48
         )
     }
 
