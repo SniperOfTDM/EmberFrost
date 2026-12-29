@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sniperoftdm.emberfrost.field.DailySolarPlan
@@ -80,7 +83,12 @@ fun AstroSunCompassScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedLocation by remember { mutableStateOf(SolarDayPlanner.OFFLINE_LOCATIONS.first()) }
+    val gpsLocation = remember { OfflineDeviceLocationHelper.resolveCurrentDeviceLocation(context) }
+    val allLocations = remember(gpsLocation) {
+        if (gpsLocation != null) listOf(gpsLocation) + SolarDayPlanner.OFFLINE_LOCATIONS
+        else SolarDayPlanner.OFFLINE_LOCATIONS
+    }
+    var selectedLocation by remember { mutableStateOf(allLocations.first()) }
     var dateOffsetDays by remember { mutableIntStateOf(0) }
     var liveCompassHeadingDeg by remember { mutableFloatStateOf(0f) }
     var followDeviceCompass by remember { mutableStateOf(true) }
@@ -140,6 +148,8 @@ fun AstroSunCompassScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(EmberfrostColors.ObsidianBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 20.dp)
     ) {
@@ -153,20 +163,32 @@ fun AstroSunCompassScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = EmberfrostColors.TextPrimary)
                 }
                 Column {
-                    Text("N7 NOAA Sun Compass Radar", color = EmberfrostColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "${selectedLocation.name} · %.3f°, %.3f° · 100%% Offline".format(
+                        text = "N7 NOAA Sun Compass Radar",
+                        color = EmberfrostColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${selectedLocation.name} · %.2f°, %.2f°".format(
                             selectedLocation.latitudeDeg,
                             selectedLocation.longitudeDeg
                         ),
                         color = EmberfrostColors.TextMuted,
                         fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -199,7 +221,7 @@ fun AstroSunCompassScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        // Offline Location Presets
+        // Offline Location Presets (starts with real offline device GPS when available)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -207,7 +229,7 @@ fun AstroSunCompassScreen(
                 .padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            SolarDayPlanner.OFFLINE_LOCATIONS.forEach { loc ->
+            allLocations.forEach { loc ->
                 val active = selectedLocation == loc
                 AstroChip(loc.name, active) { selectedLocation = loc }
             }
