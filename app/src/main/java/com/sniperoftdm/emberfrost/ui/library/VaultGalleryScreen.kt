@@ -111,6 +111,7 @@ fun VaultGalleryScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchBanner by remember { mutableStateOf<String?>(null) }
     var activeUtilityPanel by remember { mutableStateOf(VaultUtilityPanel.NONE) }
+    var showVideoVaultOnly by remember { mutableStateOf(false) }
 
     val hits = remember(entries, searchQuery, selectedCategory, selectedColor) {
         VaultSearchEngine.search(
@@ -191,7 +192,7 @@ fun VaultGalleryScreen(
             }
         }
 
-        // Pro Vault Utility Bar (Albums | Duplicates | Trash | EXIF Tags | 360° Slideshow)
+        // Photo vs Video Mode Filter Pill + Pro Vault Utility Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -199,6 +200,32 @@ fun VaultGalleryScreen(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Text(
+                text = "Photos",
+                color = if (!showVideoVaultOnly) Color.Black else EmberfrostColors.EmberPrimary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (!showVideoVaultOnly) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+                    .border(1.dp, EmberfrostColors.EmberPrimary, RoundedCornerShape(8.dp))
+                    .clickable { showVideoVaultOnly = false }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+            Text(
+                text = "Videos",
+                color = if (showVideoVaultOnly) Color.Black else EmberfrostColors.EmberPrimary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (showVideoVaultOnly) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+                    .border(1.dp, EmberfrostColors.EmberPrimary, RoundedCornerShape(8.dp))
+                    .clickable { showVideoVaultOnly = true }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
             listOf(
                 VaultUtilityPanel.ALBUMS to "Albums",
                 VaultUtilityPanel.DUPLICATES to "Duplicates",
@@ -230,6 +257,14 @@ fun VaultGalleryScreen(
             onDismiss = { activeUtilityPanel = VaultUtilityPanel.NONE },
             onMessage = { batchBanner = it }
         )
+
+        if (showVideoVaultOnly) {
+            VideoClipVaultPanel(
+                onMessage = { batchBanner = it },
+                modifier = Modifier.weight(1f)
+            )
+            return
+        }
 
         // First-launch / Background Smart Indexer Progress Bar
         if (indexProgress.isScanning) {
