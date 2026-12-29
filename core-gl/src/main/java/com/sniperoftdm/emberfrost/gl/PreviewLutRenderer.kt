@@ -40,10 +40,13 @@ class PreviewLutRenderer(
     @Volatile var lutStrength: Float = 1.0f
     @Volatile var focusPeakingEnabled: Boolean = false
     @Volatile var focusPeakingThreshold: Float = 0.22f
+    @Volatile var focusPeakingIntensity: Float = 0.88f
     @Volatile var focusPeakingColor: FocusPeakingColor = FocusPeakingColor.EMBER
     @Volatile var zebraEnabled: Boolean = false
     @Volatile var zebraThresholdIre: Float = 0.95f
+    @Volatile var exposurePeaking: ExposurePeakingConfig = ExposurePeakingConfig()
     @Volatile var falseColorEnabled: Boolean = false
+    @Volatile var falseColorPalette: FalseColorPalette = FalseColorPalette.EMBERFROST_STUDIO
     @Volatile var focusLoupeEnabled: Boolean = false
     @Volatile var focusLoupeCenterX: Float = 0.5f
     @Volatile var focusLoupeCenterY: Float = 0.5f
@@ -52,12 +55,15 @@ class PreviewLutRenderer(
 
     fun applyMonitorState(state: PreviewMonitorState) {
         lutStrength = state.lutStrength
-        focusPeakingEnabled = state.focusPeakingEnabled
+        focusPeakingEnabled = state.effectiveFocusPeakingActive
         focusPeakingThreshold = state.focusPeakingThreshold
+        focusPeakingIntensity = state.focusPeakingIntensity
         focusPeakingColor = state.focusPeakingColor
         zebraEnabled = state.zebraEnabled
         zebraThresholdIre = state.zebraThresholdIre
+        exposurePeaking = state.exposurePeaking
         falseColorEnabled = state.falseColorEnabled
+        falseColorPalette = state.falseColorPalette
         focusLoupeEnabled = state.focusLoupeEnabled
         focusLoupeCenterX = state.focusLoupeCenterX
         focusLoupeCenterY = state.focusLoupeCenterY
@@ -188,13 +194,23 @@ class PreviewLutRenderer(
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLutStrength"), lutStrength)
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uFocusPeakingOn"), if (focusPeakingEnabled) 1 else 0)
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uPeakThreshold"), focusPeakingThreshold)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uPeakIntensity"), focusPeakingIntensity.coerceIn(0.2f, 1.0f))
         val pc = focusPeakingColor
         GLES32.glUniform3f(GLES32.glGetUniformLocation(programId, "uPeakingColor"), pc.r, pc.g, pc.b)
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uZebraOn"), if (zebraEnabled) 1 else 0)
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uZebraThreshold"), zebraThresholdIre.coerceIn(0.65f, 0.995f))
         zebraPhase = (zebraPhase + 0.03f) % 1.0f
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uZebraPhase"), zebraPhase)
+        val ep = exposurePeaking
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uExpPeakOn"), if (ep.enabled) 1 else 0)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uExpPeakThreshold"), ep.thresholdIre.coerceIn(0.70f, 0.995f))
+        GLES32.glUniform3f(GLES32.glGetUniformLocation(programId, "uExpPeakColor"), ep.highlightR, ep.highlightG, ep.highlightB)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uExpPeakShadowOn"), if (ep.shadowCrushEnabled) 1 else 0)
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uExpPeakShadowThresh"), ep.shadowThresholdIre.coerceIn(0.005f, 0.12f))
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uFalseColorOn"), if (falseColorEnabled) 1 else 0)
+        val palette = falseColorPalette
+        GLES32.glUniform1fv(GLES32.glGetUniformLocation(programId, "uFcThresholds"), 10, palette.toShaderThresholds(), 0)
+        GLES32.glUniform3fv(GLES32.glGetUniformLocation(programId, "uFcColors"), 11, palette.toShaderRgbTriples(), 0)
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uLoupeOn"), if (focusLoupeEnabled) 1 else 0)
         GLES32.glUniform2f(GLES32.glGetUniformLocation(programId, "uLoupeCenter"), focusLoupeCenterX, focusLoupeCenterY)
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uLoupeZoom"), focusLoupeZoom.coerceIn(2.0f, 8.0f))

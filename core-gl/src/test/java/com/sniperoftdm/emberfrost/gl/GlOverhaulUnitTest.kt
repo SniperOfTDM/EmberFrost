@@ -64,7 +64,7 @@ class GlOverhaulUnitTest {
     @Test
     fun focusPeakingColors_haveUniqueShaderIdsAndNormalizedRgb() {
         val ids = FocusPeakingColor.entries.map { it.shaderId }.toSet()
-        assertEquals(3, ids.size)
+        assertEquals(5, ids.size)
         for (c in FocusPeakingColor.entries) {
             assertTrue(c.r in 0f..1f && c.g in 0f..1f && c.b in 0f..1f)
         }

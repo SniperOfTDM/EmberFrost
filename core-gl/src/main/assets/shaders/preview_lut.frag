@@ -7,36 +7,39 @@ out vec4 fragColor;
 
 uniform samplerExternalOES uCameraTex;
 uniform highp sampler3D uLutTex;
-uniform float uLutSize;           // e.g., 33.0
-uniform float uLutStrength;       // 0.0 .. 1.0
-uniform int uFocusPeakingOn;      // 0 = off, 1 = on (N6)
-uniform float uPeakThreshold;     // default ~0.22
-uniform vec3 uPeakingColor;       // Ember / Cyan / Green
-uniform int uZebraOn;             // 0 = off, 1 = overexposure zebra stripes
-uniform float uZebraThreshold;    // 0.70 .. 0.99 IRE
-uniform float uZebraPhase;        // animated diagonal scroll phase
-uniform int uFalseColorOn;        // 0 = off, 1 = 11-zone Cinema False Color IRE
-uniform int uLoupeOn;             // 0 = off, 1 = corner 4x-8x focus magnifier
-uniform vec2 uLoupeCenter;        // normalized target UV
-uniform float uLoupeZoom;         // 4.0 .. 8.0
-uniform vec2 uTexelSize;          // (1/width, 1/height)
+uniform float uLutSize;             // e.g., 33.0
+uniform float uLutStrength;         // 0.0 .. 1.0
+uniform int uFocusPeakingOn;        // 0 = off, 1 = on (N6 + trigger modes)
+uniform float uPeakThreshold;       // default ~0.22
+uniform float uPeakIntensity;       // 0.2 .. 1.0
+uniform vec3 uPeakingColor;         // Ember / Cyan / Green / White / Black
+uniform int uZebraOn;               // 0 = off, 1 = overexposure zebra stripes
+uniform float uZebraThreshold;      // 0.70 .. 0.99 IRE
+uniform float uZebraPhase;          // animated diagonal scroll phase
+uniform int uExpPeakOn;             // 0 = off, 1 = solid exposure peaking highlight overlay
+uniform float uExpPeakThreshold;    // default ~0.96 IRE
+uniform vec3 uExpPeakColor;         // chosen exposure-peaking highlight color
+uniform int uExpPeakShadowOn;       // 0 = off, 1 = crushed-shadow peaking tint
+uniform float uExpPeakShadowThresh; // default ~0.02 IRE
+uniform int uFalseColorOn;          // 0 = off, 1 = editable 11-zone Cinema False Color IRE
+uniform float uFcThresholds[10];    // 10 descending IRE thresholds
+uniform vec3 uFcColors[11];         // 11 editable zone RGB colors
+uniform int uLoupeOn;               // 0 = off, 1 = corner 4x-8x focus magnifier
+uniform vec2 uLoupeCenter;          // normalized target UV
+uniform float uLoupeZoom;           // 4.0 .. 8.0
+uniform vec2 uTexelSize;            // (1/width, 1/height)
 
 float luma709(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec3 falseColorIre(float y) {
-    if (y >= 0.97) return vec3(0.937, 0.267, 0.267); // 97-100% Clipped Red
-    if (y >= 0.92) return vec3(0.976, 0.451, 0.086); // 92-97%  Near Clip Orange
-    if (y >= 0.84) return vec3(0.980, 0.800, 0.082); // 84-92%  Highlight Yellow
-    if (y >= 0.70) return vec3(0.796, 0.835, 0.882); // 70-84%  Bright Midtone
-    if (y >= 0.56) return vec3(0.957, 0.447, 0.714); // 56-70%  Lit Skin Pink
-    if (y >= 0.48) return vec3(0.580, 0.639, 0.722); // 48-56%  Midtone Gray
-    if (y >= 0.42) return vec3(0.133, 0.773, 0.369); // 42-48%  18% Middle Gray Green
-    if (y >= 0.25) return vec3(0.392, 0.455, 0.545); // 25-42%  Lower Midtone
-    if (y >= 0.10) return vec3(0.024, 0.714, 0.831); // 10-25%  Shadow Cyan
-    if (y >= 0.02) return vec3(0.145, 0.388, 0.922); // 2-10%   Deep Shadow Blue
-    return vec3(0.357, 0.129, 0.714);                // 0-2%    Crushed Violet
+vec3 falseColorIreDynamic(float y) {
+    for (int i = 0; i < 10; ++i) {
+        if (y >= uFcThresholds[i]) {
+            return uFcColors[i];
+        }
+    }
+    return uFcColors[10];
 }
 
 vec3 sampleAndGrade(vec2 uv) {
@@ -85,9 +88,18 @@ void main() {
     vec3 outColor = sampleAndGrade(sampleUv);
     float yLuma = luma709(texture(uCameraTex, sampleUv).rgb);
 
-    // 11-zone Cinema False Color IRE exposure monitor
+    // Editable 11-zone Cinema False Color IRE exposure monitor
     if (uFalseColorOn != 0) {
-        outColor = falseColorIre(yLuma);
+        outColor = falseColorIreDynamic(yLuma);
+    }
+
+    // Exposure Peaking (solid highlight/shadow clipping paint distinct from zebra stripes)
+    if (uExpPeakOn != 0) {
+        if (yLuma >= uExpPeakThreshold) {
+            outColor = mix(outColor, uExpPeakColor, 0.84);
+        } else if (uExpPeakShadowOn != 0 && yLuma <= uExpPeakShadowThresh) {
+            outColor = mix(outColor, vec3(0.22, 0.56, 0.98), 0.75);
+        }
     }
 
     // Overexposure Zebra Stripes (45-degree animated hatch)
@@ -100,11 +112,11 @@ void main() {
         }
     }
 
-    // N6 Live 3-Color Focus Peaking Overlay (Sobel gradient magnitude G_mag)
+    // N6 Live 5-Color Focus Peaking Overlay (Sobel gradient magnitude G_mag + intensity)
     if (uFocusPeakingOn != 0) {
         float gMag = sobelGradient(sampleUv);
         if (gMag > uPeakThreshold) {
-            float alpha = clamp((gMag - uPeakThreshold) * 3.5, 0.0, 0.88);
+            float alpha = clamp((gMag - uPeakThreshold) * 3.5 * clamp(uPeakIntensity, 0.2, 1.0), 0.0, 0.92);
             outColor = mix(outColor, uPeakingColor, alpha);
         }
     }
