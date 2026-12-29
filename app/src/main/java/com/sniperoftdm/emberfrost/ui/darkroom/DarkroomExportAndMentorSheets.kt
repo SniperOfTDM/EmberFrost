@@ -313,7 +313,7 @@ fun DarkroomMentorCritiquePanel(
             Text(tierReport.tier.displayName, color = EmberfrostColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
 
-        if (tierReport.tier == HardwareTier.TIER_1_CORE) {
+        if (!tierReport.tier.supportsCameraClosedLlm) {
             Text(
                 text = "Tier 1 (4–6 GB RAM): Local LLM inference is disabled by spec A3 to guarantee zero lmkd crashes. Analytical OKLab, HDR, Focus Stack, Virtual ND, and NOAA tools remain 100% active.",
                 color = EmberfrostColors.AmberWarn,
