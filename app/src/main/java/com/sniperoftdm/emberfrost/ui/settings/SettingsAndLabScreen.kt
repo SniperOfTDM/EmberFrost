@@ -289,7 +289,7 @@ fun SettingsAndLabScreen(
                         ModelRole.entries.forEach { role ->
                             val status = remember(activeTab) { registry.resolveVerified(role, verifyChecksum = false) }
                             val (badge, col) = when (status) {
-                                is ModelResolveResult.Verified -> "VERIFIED (${status.entry.licenseId})" to EmberfrostColors.EmeraldOk
+                                is ModelResolveResult.Verified -> "VERIFIED (${status.entry.spdxLicense})" to EmberfrostColors.EmeraldOk
                                 is ModelResolveResult.Missing -> "NOT STAGED" to EmberfrostColors.TextMuted
                                 is ModelResolveResult.Rejected -> "BLOCKED: ${status.reason}" to EmberfrostColors.CrimsonClip
                             }
