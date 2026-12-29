@@ -11,8 +11,8 @@
   - `core-native` — C++20 + ARM NEON alignment, rolling-shutter strip homographies, linear HDR merge, OKLab LUT baking, and anisotropic Bayer merge
   - `core-gl` — OpenGL ES 3.2 live 3D LUT preview, focus peaking, AgX tone mapping, optical lens simulation, and tiled offscreen compute/fragment engine
   - `core-field` — Offline NOAA solar ephemeris, golden/blue hour countdown, horizon tilt, and depth-layer composition analysis
-  - `core-ml` — Hardware-tier gated offline depth, segmentation, Apache-2.0 vision embeddings, and lazy local multimodal mentor
-  - `core-storage` — Atomic `ScenePacket` bundles, tiled `.efhdr` compression, isolated `:darkroom` process queue, and Keystore ECDSA capture integrity proofs
+  - `core-ml` — Hardware-tier gated offline depth (Depth Anything V2 Small), 5-class semantic segmentation, SPDX license-verified Apache-2.0 vision embeddings (blocking MobileCLIP2/research-only weights), and lazy single-instance Gemma 4 E2B LiteRT-LM mentor (`ThinkingConfig(enableThinking = false)`)
+  - `core-storage` — Crash-safe atomic `ScenePacket` bundles, tiled 64×64 byte-shuffled RGB16F `.efhdr` codec (Zstd level 1 + LZ4 A/B benchmark), RAW16 storage quota guard, isolated `:darkroom` ForegroundService checkpoint state machine, and hardware-backed Keystore ECDSA P-256 capture integrity proofs with C2PA JUMBF APP11 compatibility
   - `core-root` — Strictly opt-in, reversible, read-only-first diagnostics and factory-clock helpers (off by default; zero thermal override, zero overclocking)
   - `tools-pc` — Python 3.12 regularized least-squares 33×33×33 OKLab 3D LUT solver for pair-fitted looks
 
