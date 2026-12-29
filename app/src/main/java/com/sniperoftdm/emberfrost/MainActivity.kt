@@ -26,6 +26,7 @@ import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.vault.OfflineVaultIndexer
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.EmberfrostPreferencesStore
+import com.sniperoftdm.emberfrost.ui.astro.AstroSunCompassScreen
 import com.sniperoftdm.emberfrost.ui.camera.EmberfrostViewfinderScreen
 import com.sniperoftdm.emberfrost.ui.darkroom.DarkroomStudioScreen
 import com.sniperoftdm.emberfrost.ui.library.DeviceMediaVaultScanner
@@ -42,7 +43,8 @@ private enum class EmberfrostDestination {
     VIEWFINDER,
     VAULT_GALLERY,
     VAULT_DETAIL,
-    DARKROOM_STUDIO
+    DARKROOM_STUDIO,
+    ASTRO_RADAR
 }
 
 class MainActivity : ComponentActivity() {
@@ -126,7 +128,8 @@ class MainActivity : ComponentActivity() {
                     destination = when (destination) {
                         EmberfrostDestination.DARKROOM_STUDIO -> EmberfrostDestination.VAULT_DETAIL
                         EmberfrostDestination.VAULT_DETAIL -> EmberfrostDestination.VAULT_GALLERY
-                        EmberfrostDestination.VAULT_GALLERY -> EmberfrostDestination.VIEWFINDER
+                        EmberfrostDestination.VAULT_GALLERY,
+                        EmberfrostDestination.ASTRO_RADAR -> EmberfrostDestination.VIEWFINDER
                         EmberfrostDestination.VIEWFINDER -> EmberfrostDestination.VIEWFINDER
                     }
                 }
@@ -149,7 +152,7 @@ class MainActivity : ComponentActivity() {
                                     destination = EmberfrostDestination.VAULT_GALLERY
                                     runOfflineLibraryScan(forceReindex = false)
                                 },
-                                onOpenAstroCompass = { },
+                                onOpenAstroCompass = { destination = EmberfrostDestination.ASTRO_RADAR },
                                 onOpenSettings = { },
                                 onBurstTriggered = { _, _ -> runOfflineLibraryScan(forceReindex = false) }
                             )
@@ -222,6 +225,12 @@ class MainActivity : ComponentActivity() {
                                     onBack = { destination = EmberfrostDestination.VAULT_DETAIL }
                                 )
                             }
+                        }
+
+                        EmberfrostDestination.ASTRO_RADAR -> {
+                            AstroSunCompassScreen(
+                                onBack = { destination = EmberfrostDestination.VIEWFINDER }
+                            )
                         }
                     }
                 }
