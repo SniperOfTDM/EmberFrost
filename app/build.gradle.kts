@@ -16,6 +16,10 @@ android {
         versionCode = 4
         versionName = "0.4.0-alpha"
 
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
