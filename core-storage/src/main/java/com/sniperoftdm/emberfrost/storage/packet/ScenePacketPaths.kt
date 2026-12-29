@@ -12,7 +12,9 @@ object ScenePacketPaths {
     const val MASKS_BIN = "masks.bin"
     const val TELEMETRY_JSON = "telemetry.json"
     const val RAW_STAGING_DIR = "raw_staging"
+    const val EDIT_RECIPE_JSON = "edit_recipe.json"
     const val FINAL_EXPORT_JPG = "export_final.jpg"
+    const val FINAL_EXPORT_DNG = "export_final.dng"
 
     fun manifestFile(packetDir: File) = File(packetDir, MANIFEST_JSON)
     fun linearHdrFile(packetDir: File) = File(packetDir, LINEAR_HDR_EFHDR)
@@ -20,4 +22,7 @@ object ScenePacketPaths {
     fun masksFile(packetDir: File) = File(packetDir, MASKS_BIN)
     fun telemetryFile(packetDir: File) = File(packetDir, TELEMETRY_JSON)
     fun rawStagingDir(packetDir: File) = File(packetDir, RAW_STAGING_DIR)
+    fun editRecipeFile(packetDir: File) = File(packetDir, EDIT_RECIPE_JSON)
+    fun exportJpgFile(packetDir: File) = File(packetDir, FINAL_EXPORT_JPG)
+    fun exportDngFile(packetDir: File) = File(packetDir, FINAL_EXPORT_DNG)
 }

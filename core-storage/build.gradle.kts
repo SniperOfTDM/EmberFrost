@@ -29,6 +29,7 @@ dependencies {
     implementation(project(":core-native"))
     implementation(project(":core-gl"))
     implementation(project(":core-ml"))
+    implementation(project(":core-field"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
