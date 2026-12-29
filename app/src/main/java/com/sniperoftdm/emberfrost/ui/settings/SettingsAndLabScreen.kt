@@ -252,6 +252,46 @@ fun SettingsAndLabScreen(
                             fontSize = 10.sp
                         )
                     }
+
+                    SettingsCard("Quick Settings Tile & Lockscreen Shortcut") {
+                        var tileStatus by remember { mutableStateOf<String?>(null) }
+                        Text(
+                            text = "Pin EmberFrost to Android Quick Settings for instant one-tap launch. Tiles are user-added by Android security policy.",
+                            color = EmberfrostColors.TextSecondary,
+                            fontSize = 10.sp
+                        )
+                        Button(
+                            onClick = {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                    val sbm = context.getSystemService(android.app.StatusBarManager::class.java)
+                                    val cn = android.content.ComponentName(
+                                        context,
+                                        com.sniperoftdm.emberfrost.tile.EmberfrostQuickSettingsTile::class.java
+                                    )
+                                    sbm?.requestAddTileService(
+                                        cn,
+                                        "EmberFrost",
+                                        android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_camera),
+                                        context.mainExecutor
+                                    ) { resultCode ->
+                                        tileStatus = when (resultCode) {
+                                            android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Added EmberFrost tile to Quick Settings"
+                                            android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "EmberFrost tile is already in Quick Settings"
+                                            else -> "Long-press Quick Settings → Edit → drag EmberFrost tile"
+                                        }
+                                    }
+                                } else {
+                                    tileStatus = "Swipe down Quick Settings → Edit → drag EmberFrost tile to pin"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Add EmberFrost to Quick Settings", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        tileStatus?.let {
+                            Text(it, color = EmberfrostColors.FrostCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
                 }
 
                 SettingsSectionTab.MODELS_TIER -> {

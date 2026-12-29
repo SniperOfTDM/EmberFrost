@@ -13,8 +13,8 @@ android {
         applicationId = "com.sniperoftdm.emberfrost"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 16
-        versionName = "1.4.0"
+        versionCode = 17
+        versionName = "1.5.0"
 
         ndk {
             val dualAbi = findProperty("emberfrost.dualAbi")?.toString()?.toBoolean() == true
