@@ -9,6 +9,8 @@
 #include "color/color_calibration.hpp"
 #include "color/lateral_ca.hpp"
 #include "color/oklab_lut.hpp"
+#include "darkroom/darkroom_color_ops.hpp"
+#include "darkroom/patchmatch_heal.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
 #include "math/guided_filter.hpp"
@@ -692,6 +694,90 @@ void test_dark_frame_subtraction_and_matching() {
     std::cout << "[PASS] test_dark_frame_subtraction_and_matching\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 14: Tiled PatchMatch Healing Brush (Non-Generative Exemplar Reconstruction)
+// ---------------------------------------------------------------------------
+void test_patchmatch_tiled_healing() {
+    const int w = 64, h = 64;
+    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3u);
+    std::vector<uint8_t> mask(static_cast<size_t>(w) * h, 0);
+
+    // Uniform warm sky texture RGB(180, 140, 110) with a black dust spot in the center (8x8)
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = static_cast<size_t>(y) * w + static_cast<size_t>(x);
+            rgb[i * 3 + 0] = 180;
+            rgb[i * 3 + 1] = 140;
+            rgb[i * 3 + 2] = 110;
+            if (x >= 28 && x < 36 && y >= 28 && y < 36) {
+                rgb[i * 3 + 0] = 5;
+                rgb[i * 3 + 1] = 5;
+                rgb[i * 3 + 2] = 5;
+                mask[i] = 255;
+            }
+        }
+    }
+
+    PatchMatchConfig cfg;
+    cfg.tile_size = 256;
+    cfg.max_search_radius = 48;
+    cfg.iterations = 4;
+    auto healed = patchmatch_heal_rgb8(rgb.data(), mask.data(), w, h, cfg);
+    check_true("pm_tiles_processed", healed.tiles_processed == 1);
+    check_true("pm_healed_count", healed.healed_pixels == 64);
+
+    // Center pixel must now closely match surrounding warm sky (180, 140, 110)
+    const size_t c = (32u * w + 32u) * 3u;
+    check_true("pm_center_r_reconstructed", healed.rgb8_out[c + 0] >= 170);
+    check_true("pm_center_g_reconstructed", healed.rgb8_out[c + 1] >= 130);
+    check_true("pm_center_b_reconstructed", healed.rgb8_out[c + 2] >= 100);
+    std::cout << "[PASS] test_patchmatch_tiled_healing\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 15: Monotone Curves, OKLab 3-Way Wheels, 8-Bin HSL, U-Point & Double Exposure
+// ---------------------------------------------------------------------------
+void test_darkroom_color_ops() {
+    // 1. Monotone cubic Hermite curve never overshoots [0, 1] and preserves monotonicity
+    auto lut = build_monotone_curve_lut_256({{0.0f, 0.0f}, {0.25f, 0.15f}, {0.75f, 0.88f}, {1.0f, 1.0f}});
+    for (int i = 1; i < 256; ++i) {
+        check_true("curve_monotone", lut[static_cast<size_t>(i)] + 1e-5f >= lut[static_cast<size_t>(i - 1)]);
+    }
+    check_near("curve_mid_lifted", lut[192], 0.88, 0.02);
+
+    // 2. 3-way OKLab wheels + 8-bin HSL shift shadows toward cool frost (-b) cleanly
+    std::vector<float> img(4 * 3, 0.04f); // Dark shadow patch
+    ThreeWayColorGradeParams wheels;
+    wheels.lift.b_shift = -0.06f; // Cool blue shadows
+    std::array<HslBinAdjustment, 8> hsl{};
+    apply_oklab_wheels_and_hsl(img.data(), 2, 2, wheels, hsl);
+    check_true("wheel_cool_shadows_blue_exceeds_red", img[2] > img[0] * 1.15f);
+
+    // 3. Edge-aware U-Point brightens matching side without bleeding strongly into opposite color
+    const int uw = 8, uh = 8;
+    std::vector<float> split_img(static_cast<size_t>(uw) * uh * 3u);
+    for (int y = 0; y < uh; ++y) {
+        for (int x = 0; x < uw; ++x) {
+            const size_t i = (static_cast<size_t>(y) * uw + static_cast<size_t>(x)) * 3u;
+            if (x < 4) { split_img[i] = 0.4f; split_img[i + 1] = 0.4f; split_img[i + 2] = 0.4f; }
+            else       { split_img[i] = 0.02f; split_img[i + 1] = 0.02f; split_img[i + 2] = 0.02f; }
+        }
+    }
+    UPointControlAdjustment up{0.25f, 0.5f, 0.55f, 0.25f, 0.18f, 0.0f, 0.0f};
+    apply_upoint_control_points(split_img.data(), uw, uh, {up});
+    const float left_val = split_img[(4u * uw + 2u) * 3u];
+    const float right_val = split_img[(4u * uw + 5u) * 3u];
+    check_true("upoint_brightened_target", left_val > 0.55f);
+    check_true("upoint_edge_protected_dark_side", right_val < 0.08f);
+
+    // 4. Double exposure Screen mode
+    std::vector<float> base(4 * 3, 0.5f);
+    std::vector<float> ov(4 * 3, 0.5f);
+    auto comp = composite_double_exposure_linear(base.data(), ov.data(), 2, 2, DoubleExposureMode::SCREEN, 1.0f);
+    check_near("double_exp_screen", comp[0], 0.75, 1e-4);
+    std::cout << "[PASS] test_darkroom_color_ops\n";
+}
+
 } // namespace
 
 int main() {
@@ -708,6 +794,8 @@ int main() {
     test_bayer_hot_pixel_filter();
     test_color_calibration_and_lateral_ca();
     test_dark_frame_subtraction_and_matching();
+    test_patchmatch_tiled_healing();
+    test_darkroom_color_ops();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";

@@ -11,6 +11,8 @@
 #include "color/color_calibration.hpp"
 #include "color/lateral_ca.hpp"
 #include "color/oklab_lut.hpp"
+#include "darkroom/darkroom_color_ops.hpp"
+#include "darkroom/patchmatch_heal.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
 #include "math/guided_filter.hpp"
@@ -546,6 +548,67 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_float16ToFloat32Arra
     for (size_t i = 0; i < src.size(); ++i) {
         out[i] = emberfrost::float16_to_float32(src[i]);
     }
+    return make_float_array(env, out);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_patchMatchHealRgb8(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray srcRgb8,
+    jbyteArray maskU8,
+    jint width,
+    jint height,
+    jint maxSearchRadius,
+    jint iterations
+) {
+    if (srcRgb8 == nullptr || maskU8 == nullptr) return nullptr;
+    if (!validate_image_buffer(width, height, 3, env->GetArrayLength(srcRgb8)) ||
+        !validate_image_buffer(width, height, 1, env->GetArrayLength(maskU8))) {
+        return nullptr;
+    }
+    const jsize rgb_len = env->GetArrayLength(srcRgb8);
+    const jsize mask_len = env->GetArrayLength(maskU8);
+    std::vector<uint8_t> rgb(static_cast<size_t>(rgb_len));
+    std::vector<uint8_t> mask(static_cast<size_t>(mask_len));
+    env->GetByteArrayRegion(srcRgb8, 0, rgb_len, reinterpret_cast<jbyte*>(rgb.data()));
+    env->GetByteArrayRegion(maskU8, 0, mask_len, reinterpret_cast<jbyte*>(mask.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+
+    emberfrost::PatchMatchConfig cfg;
+    cfg.tile_size = 256;
+    cfg.max_search_radius = maxSearchRadius;
+    cfg.iterations = iterations;
+    auto healed = emberfrost::patchmatch_heal_rgb8(rgb.data(), mask.data(), width, height, cfg);
+    if (healed.rgb8_out.empty()) return nullptr;
+
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(healed.rgb8_out.size()));
+    if (out != nullptr) {
+        env->SetByteArrayRegion(out, 0, static_cast<jsize>(healed.rgb8_out.size()),
+                                reinterpret_cast<const jbyte*>(healed.rgb8_out.data()));
+    }
+    return out;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_buildMonotoneCurveLut256(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray xyFlat
+) {
+    if (xyFlat == nullptr) return nullptr;
+    std::vector<float> flat;
+    if (!copy_jfloat_array(env, xyFlat, flat) || (flat.size() % 2 != 0)) return nullptr;
+    std::vector<emberfrost::CurveControlPoint> pts;
+    pts.reserve(flat.size() / 2);
+    for (size_t i = 0; i < flat.size(); i += 2) {
+        pts.push_back(emberfrost::CurveControlPoint{flat[i], flat[i + 1]});
+    }
+    auto lut = emberfrost::build_monotone_curve_lut_256(pts);
+    std::vector<float> out(lut.begin(), lut.end());
     return make_float_array(env, out);
 }
 

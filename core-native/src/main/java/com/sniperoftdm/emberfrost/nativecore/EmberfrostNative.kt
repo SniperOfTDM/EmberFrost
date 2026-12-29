@@ -137,4 +137,20 @@ object EmberfrostNative {
     external fun float32ToFloat16Array(values: FloatArray): ShortArray?
 
     external fun float16ToFloat32Array(halfValues: ShortArray): FloatArray?
+
+    /**
+     * Classical non-generative 256x256 tiled exemplar PatchMatch healing brush.
+     * Zero generative AI fill; bounded search radius & iterations for <500ms mobile budget.
+     */
+    external fun patchMatchHealRgb8(
+        srcRgb8: ByteArray,
+        maskU8: ByteArray,
+        width: Int,
+        height: Int,
+        maxSearchRadius: Int = 64,
+        iterations: Int = 4
+    ): ByteArray?
+
+    /** Fritsch-Carlson monotone cubic Hermite spline -> 256-entry [0..1] LUT (zero overshoot). */
+    external fun buildMonotoneCurveLut256(xyFlat: FloatArray): FloatArray?
 }

@@ -26,6 +26,8 @@ set(CORE_SOURCES
     src/main/cpp/nature/virtual_gnd.cpp
     src/main/cpp/nature/focus_stack.cpp
     src/main/cpp/nature/virtual_nd.cpp
+    src/main/cpp/darkroom/patchmatch_heal.cpp
+    src/main/cpp/darkroom/darkroom_color_ops.cpp
 )
 
 add_library(emberfrost_core STATIC ${CORE_SOURCES})
