@@ -27,5 +27,14 @@
 -keep class com.sniperoftdm.emberfrost.gl.** { *; }
 -keep class com.sniperoftdm.emberfrost.camera.** { *; }
 
+# Keep Zstd-JNI, LZ4, LiteRT, and LiteRT-LM native JNI bridges intact under R8
+-keep class com.github.luben.zstd.** { *; }
+-keep class net.jpountz.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-keep class com.google.ai.edge.litertlm.** { *; }
+-dontwarn com.google.ai.edge.litert.**
+-dontwarn com.google.ai.edge.litertlm.**
+-dontwarn net.jpountz.**
+
 # Keep source file and line numbers for readable stack traces
 -keepattributes SourceFile,LineNumberTable
