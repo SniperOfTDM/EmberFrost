@@ -80,6 +80,9 @@ data class LiveTelemetryState(
     val infinityLock: InfinityLockConfig = InfinityLockConfig(),
     val burstProgressFraction: Float? = null,
     val isRawCaptureActive: Boolean = false,
+    val isVideoSessionActive: Boolean = false,
+    val videoControl: VideoExposureControlState = VideoExposureControlState(),
+    val lastSolvedVideoExposure: SolvedManualExposure? = null,
     val statusMessage: String = "Idle"
 )
 
@@ -94,11 +97,17 @@ data class LiveTelemetryState(
  */
 class EmberfrostCameraController(
     private val context: Context
-) : SensorEventListener {
+) : SensorEventListener, VideoSurfaceHandoff {
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val calibrationStore = LensCalibrationStore(context)
+    private val perLensFocusStore = PerLensFocusCalibrationStore(context)
+
+    private var activeVideoBundle: VideoSurfaceBundle? = null
+    private var solvedVideoIso: Int? = null
+    private var solvedVideoExpNs: Long? = null
+    private var lastClosedLoopUpdateMs: Long = 0L
 
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
@@ -235,7 +244,185 @@ class EmberfrostCameraController(
                 calibratedInfinityDiopters = activeLensProfile?.calibratedInfinityDiopters ?: 0.0f
             )
         )
-        applyRepeatingPreviewRequest()
+        if (activeVideoBundle != null) {
+            applyVideoRepeatingRequest()
+        } else {
+            applyRepeatingPreviewRequest()
+        }
+    }
+
+    fun updateVideoControl(transform: (VideoExposureControlState) -> VideoExposureControlState) {
+        val next = transform(_telemetry.value.videoControl)
+        _telemetry.value = _telemetry.value.copy(videoControl = next)
+        if (activeVideoBundle != null) {
+            applyVideoRepeatingRequest()
+        }
+    }
+
+    fun setVideoStabilization(mode: VideoStabilizationMode) {
+        updateVideoControl { it.copy(stabilizationMode = mode) }
+    }
+
+    fun setVideoAfMode(mode: VideoAfMode) {
+        updateVideoControl { it.copy(afMode = mode) }
+    }
+
+    fun setSplitAeRegion(normX: Float, normY: Float, lockAe: Boolean = true) {
+        val x = normX.coerceIn(0.05f, 0.95f)
+        val y = normY.coerceIn(0.05f, 0.95f)
+        val nextSplit = _telemetry.value.videoControl.splitAeAf.copy(
+            aeNormX = x,
+            aeNormY = y,
+            aeLocked = lockAe
+        )
+        _telemetry.value = _telemetry.value.copy(
+            manualControl = _telemetry.value.manualControl.copy(splitAeAf = nextSplit, aeLocked = lockAe),
+            videoControl = _telemetry.value.videoControl.copy(splitAeAf = nextSplit)
+        )
+        if (activeVideoBundle != null) applyVideoRepeatingRequest() else applyRepeatingPreviewRequest()
+    }
+
+    fun clearSplitAeAf() {
+        val empty = SplitAeAfState()
+        _telemetry.value = _telemetry.value.copy(
+            manualControl = _telemetry.value.manualControl.copy(splitAeAf = empty, aeLocked = false),
+            videoControl = _telemetry.value.videoControl.copy(splitAeAf = empty)
+        )
+        if (activeVideoBundle != null) applyVideoRepeatingRequest() else applyRepeatingPreviewRequest()
+    }
+
+    fun savePerLensInfinityCalibration(diopters: Float) {
+        val lens = activeLensProfile ?: return
+        perLensFocusStore.saveInfinityDiopters(lens.cameraId, diopters)
+        calibrationStore.saveInfinityDiopters(lens.cameraId, diopters)
+        activeLensProfile = lens.copy(calibratedInfinityDiopters = diopters)
+    }
+
+    override fun attachVideoRecordSurfaces(
+        bundle: VideoSurfaceBundle,
+        onSessionActive: () -> Unit,
+        onSessionError: (String) -> Unit
+    ) {
+        val device = cameraDevice
+        val prevSurf = previewSurface
+        val handler = cameraHandler
+        if (device == null || prevSurf == null || handler == null) {
+            onSessionError("Camera device or preview surface not ready for video session")
+            return
+        }
+        val generation = sessionGeneration.incrementAndGet()
+        activeVideoBundle = bundle
+        solvedVideoIso = null
+        solvedVideoExpNs = null
+
+        val executor = Executor { cmd -> handler.post(cmd) }
+        val sessionConfig = VideoCamera2SessionHelper.buildSessionConfiguration(
+            previewSurface = prevSurf,
+            bundle = bundle,
+            executor = executor,
+            analyzerSurface = analyzerReader?.surface,
+            callback = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (sessionGeneration.get() != generation) {
+                        runCatching { session.close() }
+                        return
+                    }
+                    captureSession = session
+                    _telemetry.value = _telemetry.value.copy(
+                        isVideoSessionActive = true,
+                        statusMessage = "REC ${bundle.targetFps}fps ${if (bundle.enableHlg10DynamicRange) "HLG10" else "SDR"}"
+                    )
+                    applyVideoRepeatingRequest(generation)
+                    onSessionActive()
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    runCatching { session.close() }
+                    activeVideoBundle = null
+                    _telemetry.value = _telemetry.value.copy(
+                        isVideoSessionActive = false,
+                        statusMessage = "Video session configure failed"
+                    )
+                    onSessionError("Camera2 rejected video surface configuration")
+                }
+            }
+        )
+
+        try {
+            device.createCaptureSession(sessionConfig)
+        } catch (e: Exception) {
+            activeVideoBundle = null
+            onSessionError("Failed to start video session: ${e.message}")
+        }
+    }
+
+    override fun detachVideoRecordSurfaces() {
+        activeVideoBundle = null
+        solvedVideoIso = null
+        solvedVideoExpNs = null
+        _telemetry.value = _telemetry.value.copy(
+            isVideoSessionActive = false,
+            lastSolvedVideoExposure = null
+        )
+        val device = cameraDevice ?: return
+        val handler = cameraHandler ?: return
+        val generation = sessionGeneration.incrementAndGet()
+        createCaptureSessionWithFallback(device, handler, generation, includeRaw = rawBurstReader != null)
+    }
+
+    private fun applyVideoRepeatingRequest(expectedGeneration: Long = sessionGeneration.get()) {
+        if (sessionGeneration.get() != expectedGeneration) return
+        val device = cameraDevice ?: return
+        val session = captureSession ?: return
+        val prevSurf = previewSurface ?: return
+        val bundle = activeVideoBundle ?: return
+        val lens = activeLensProfile ?: return
+        val handler = cameraHandler ?: return
+
+        val state = _telemetry.value
+        val vc = state.videoControl
+        val wantClosedLoop = vc.priorityMode != ExposurePriorityMode.AUTO
+        val reqIso = if (wantClosedLoop) (solvedVideoIso ?: vc.lockedIso ?: state.lastIso) else null
+        val reqExp = if (wantClosedLoop) (solvedVideoExpNs ?: vc.lockedExposureNs ?: state.lastExposureNs) else null
+
+        try {
+            val req = VideoCamera2SessionHelper.buildVideoRepeatingRequest(
+                device = device,
+                previewSurface = prevSurf,
+                bundle = bundle,
+                availableFpsRanges = lens.capabilities.availableTargetFpsRanges,
+                manualIso = reqIso,
+                manualExposureNs = reqExp,
+                lens = lens,
+                manualControl = state.manualControl,
+                videoControl = vc,
+                activeArraySize = activeArraySize,
+                analyzerSurface = analyzerReader?.surface
+            )
+            session.setRepeatingRequest(
+                req,
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        if (sessionGeneration.get() != expectedGeneration) return
+                        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
+                        val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
+                        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: _telemetry.value.lastFocusDistanceDiopters
+                        _telemetry.value = _telemetry.value.copy(
+                            lastIso = iso,
+                            lastExposureNs = expNs,
+                            lastFocusDistanceDiopters = focus
+                        )
+                    }
+                },
+                handler
+            )
+        } catch (e: Exception) {
+            _telemetry.value = _telemetry.value.copy(statusMessage = "Video repeating request error: ${e.message}")
+        }
     }
 
     fun setInfinityLock(enabled: Boolean, calibratedDiopters: Float? = null) {
@@ -883,6 +1070,40 @@ class EmberfrostCameraController(
             focusQuality = focusQ,
             latestLumaSample64x48 = thumb64x48
         )
+
+        // Closed-loop Shutter-Priority / ISO-Priority solver during active video session
+        val vBundle = activeVideoBundle
+        val vc = _telemetry.value.videoControl
+        val lens = activeLensProfile
+        if (vBundle != null && lens != null &&
+            (vc.priorityMode == ExposurePriorityMode.SHUTTER_PRIORITY || vc.priorityMode == ExposurePriorityMode.ISO_PRIORITY)
+        ) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (nowMs - lastClosedLoopUpdateMs >= 120L) {
+                val solved = ClosedLoopExposurePrioritySolver.solveStep(
+                    state = vc,
+                    measuredMeanLuma01 = (liveHist.meanLuma / 255.0).toFloat(),
+                    currentIso = solvedVideoIso ?: _telemetry.value.lastIso,
+                    currentExposureNs = solvedVideoExpNs ?: _telemetry.value.lastExposureNs,
+                    targetFps = vBundle.targetFps,
+                    hardwareIsoMin = lens.isoRange.lower,
+                    hardwareIsoMax = lens.isoRange.upper,
+                    hardwareExpMinNs = lens.exposureTimeRangeNs.lower,
+                    hardwareExpMaxNs = lens.exposureTimeRangeNs.upper
+                )
+                val prevIso = solvedVideoIso ?: _telemetry.value.lastIso
+                val prevExp = solvedVideoExpNs ?: _telemetry.value.lastExposureNs
+                val isoChanged = kotlin.math.abs(solved.iso - prevIso) >= (prevIso * 0.03f).toInt().coerceAtLeast(5)
+                val expChanged = kotlin.math.abs(solved.exposureTimeNs - prevExp) >= (prevExp * 0.03).toLong().coerceAtLeast(100_000L)
+                if (isoChanged || expChanged) {
+                    solvedVideoIso = solved.iso
+                    solvedVideoExpNs = solved.exposureTimeNs
+                    lastClosedLoopUpdateMs = nowMs
+                    _telemetry.value = _telemetry.value.copy(lastSolvedVideoExposure = solved)
+                    applyVideoRepeatingRequest()
+                }
+            }
+        }
     }
 
     private fun extractTightYPlane(plane: Image.Plane, width: Int, height: Int): ByteArray {
@@ -937,6 +1158,9 @@ class EmberfrostCameraController(
 
     fun stop() {
         sessionGeneration.incrementAndGet()
+        activeVideoBundle = null
+        solvedVideoIso = null
+        solvedVideoExpNs = null
         sensorManager.unregisterListener(this)
         synchronized(assemblyLock) {
             runCatching { activeBurst?.pendingRawImage?.close() }
