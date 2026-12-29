@@ -27,6 +27,7 @@ import com.sniperoftdm.emberfrost.storage.vault.OfflineVaultIndexer
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.EmberfrostPreferencesStore
 import com.sniperoftdm.emberfrost.ui.camera.EmberfrostViewfinderScreen
+import com.sniperoftdm.emberfrost.ui.darkroom.DarkroomStudioScreen
 import com.sniperoftdm.emberfrost.ui.library.DeviceMediaVaultScanner
 import com.sniperoftdm.emberfrost.ui.library.OfflineTestLibrarySeeder
 import com.sniperoftdm.emberfrost.ui.library.VaultGalleryScreen
@@ -40,7 +41,8 @@ import java.io.File
 private enum class EmberfrostDestination {
     VIEWFINDER,
     VAULT_GALLERY,
-    VAULT_DETAIL
+    VAULT_DETAIL,
+    DARKROOM_STUDIO
 }
 
 class MainActivity : ComponentActivity() {
@@ -122,6 +124,7 @@ class MainActivity : ComponentActivity() {
 
                 BackHandler(enabled = destination != EmberfrostDestination.VIEWFINDER) {
                     destination = when (destination) {
+                        EmberfrostDestination.DARKROOM_STUDIO -> EmberfrostDestination.VAULT_DETAIL
                         EmberfrostDestination.VAULT_DETAIL -> EmberfrostDestination.VAULT_GALLERY
                         EmberfrostDestination.VAULT_GALLERY -> EmberfrostDestination.VIEWFINDER
                         EmberfrostDestination.VIEWFINDER -> EmberfrostDestination.VIEWFINDER
@@ -182,7 +185,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenEntryInDarkroom = { entry ->
                                     selectedEntryId = entry.id
-                                    destination = EmberfrostDestination.VAULT_DETAIL
+                                    destination = EmberfrostDestination.DARKROOM_STUDIO
                                 },
                                 onBackToCamera = { destination = EmberfrostDestination.VIEWFINDER }
                             )
@@ -200,7 +203,23 @@ class MainActivity : ComponentActivity() {
                                         val updated = vaultIndexer.toggleFavorite(entryId)
                                         vaultEntries = updated.entries.values.toList()
                                     },
-                                    onOpenInDarkroom = { }
+                                    onOpenInDarkroom = { destination = EmberfrostDestination.DARKROOM_STUDIO }
+                                )
+                            }
+                        }
+
+                        EmberfrostDestination.DARKROOM_STUDIO -> {
+                            val currentEntry: VaultMediaEntry? = vaultEntries.firstOrNull { it.id == selectedEntryId }
+                            if (currentEntry == null) {
+                                destination = EmberfrostDestination.VAULT_GALLERY
+                            } else {
+                                DarkroomStudioScreen(
+                                    entry = currentEntry,
+                                    tierReport = tierReport,
+                                    defaultExportFormat = userPrefs.defaultExportFormat,
+                                    defaultPublishGallery = userPrefs.publishExportsToGallery,
+                                    defaultEmbedC2pa = userPrefs.embedC2paIntegrityProof,
+                                    onBack = { destination = EmberfrostDestination.VAULT_DETAIL }
                                 )
                             }
                         }
