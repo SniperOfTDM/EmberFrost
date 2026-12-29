@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -132,7 +134,9 @@ fun VaultGalleryScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(EmberfrostColors.ObsidianBg)
-            .padding(top = 10.dp)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(top = 6.dp)
     ) {
         // Header Row
         Row(

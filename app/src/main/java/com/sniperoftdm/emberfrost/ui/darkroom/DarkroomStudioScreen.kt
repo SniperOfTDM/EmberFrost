@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,7 +54,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,6 +125,7 @@ fun DarkroomStudioScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val initialRecipe = remember(entry.packetDirPath) {
         entry.packetDirPath?.let { ScenePacketRecipeStore.loadOrDefault(File(it)) } ?: EditRecipe.DEFAULT
     }
@@ -139,13 +145,25 @@ fun DarkroomStudioScreen(
         value = withContext(Dispatchers.IO) { loadEditableBitmap(context, entry.uriOrPath) }
     }
 
-    fun updateRecipe(label: String, transform: (EditRecipe) -> EditRecipe) {
-        val next = history.commit(transform(recipe), label)
-        recipe = next
+    /** Instant 120 FPS in-memory update while dragging sliders (zero disk I/O on UI thread). */
+    fun previewRecipe(transform: (EditRecipe) -> EditRecipe) {
+        recipe = transform(recipe).sanitized()
+    }
+
+    /** Commits current recipe to undo history and persists atomically off the main thread. */
+    fun commitRecipe(label: String, nextRecipe: EditRecipe = recipe) {
+        val committed = history.commit(nextRecipe, label)
+        recipe = committed
         historyRev++
         entry.packetDirPath?.let { dir ->
-            runCatching { ScenePacketRecipeStore.saveAtomic(File(dir), next) }
+            scope.launch(Dispatchers.IO) {
+                runCatching { ScenePacketRecipeStore.saveAtomic(File(dir), committed) }
+            }
         }
+    }
+
+    fun updateRecipe(label: String, transform: (EditRecipe) -> EditRecipe) {
+        commitRecipe(label, transform(recipe))
     }
 
     // Single-Photo Look DNA Reference Picker (M2 OKLab Moment Transfer -> 33^3 LUT via C++20 JNI)
@@ -187,6 +205,8 @@ fun DarkroomStudioScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(EmberfrostColors.ObsidianBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         // Top Darkroom Command Bar
         Row(
@@ -338,13 +358,16 @@ fun DarkroomStudioScreen(
                 )
             } else {
                 if (bitmap != null) {
+                    val rotMod = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(rotationZ = recipe.straightenDeg)
                     // Graded right side
                     Image(
                         bitmap = bitmap!!.asImageBitmap(),
                         contentDescription = "Graded Preview",
                         contentScale = ContentScale.Fit,
                         colorFilter = liveColorFilter,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = rotMod
                     )
                     // Original unadjusted left side
                     if (splitCompareOn) {
@@ -352,13 +375,11 @@ fun DarkroomStudioScreen(
                             bitmap = bitmap!!.asImageBitmap(),
                             contentDescription = "Original Preview",
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .drawWithContent {
-                                    clipRect(right = size.width * splitFraction) {
-                                        this@drawWithContent.drawContent()
-                                    }
+                            modifier = rotMod.drawWithContent {
+                                clipRect(right = size.width * splitFraction) {
+                                    this@drawWithContent.drawContent()
                                 }
+                            }
                         )
                     }
                 } else {
@@ -432,20 +453,24 @@ fun DarkroomStudioScreen(
                         .fillMaxWidth()
                 ) {
                     when (activeTab) {
-                        DarkroomTab.TONE -> ToneAndGndControls(recipe, ::updateRecipe)
+                        DarkroomTab.TONE -> ToneAndGndControls(recipe, ::previewRecipe, ::commitRecipe, ::updateRecipe)
                         DarkroomTab.LOOK_DNA -> LookDnaControls(
                             recipe = recipe,
+                            onPreview = ::previewRecipe,
+                            onCommit = ::commitRecipe,
                             onUpdate = ::updateRecipe,
                             onPickReferencePhoto = { referencePhotoLauncher.launch("image/*") }
                         )
-                        DarkroomTab.OPTICS -> VirtualGlassAnd3dRelightControls(recipe, ::updateRecipe)
+                        DarkroomTab.OPTICS -> VirtualGlassAnd3dRelightControls(recipe, ::previewRecipe, ::commitRecipe, ::updateRecipe)
                         DarkroomTab.MATERIAL -> MaterialAntiSlopControls(
                             recipe = recipe,
                             activeMaskPreview = activeMaskPreview,
                             onSelectMaskPreview = { activeMaskPreview = if (activeMaskPreview == it) null else it },
+                            onPreview = ::previewRecipe,
+                            onCommit = ::commitRecipe,
                             onUpdate = ::updateRecipe
                         )
-                        DarkroomTab.ATMOSPHERE -> AtmosphereDehazeGlareControls(recipe, ::updateRecipe)
+                        DarkroomTab.ATMOSPHERE -> AtmosphereDehazeGlareControls(recipe, ::previewRecipe, ::commitRecipe)
                         DarkroomTab.MENTOR -> DarkroomMentorCritiquePanel(entry, tierReport)
                     }
                 }
@@ -486,6 +511,8 @@ fun DarkroomStudioScreen(
 @Composable
 private fun ToneAndGndControls(
     recipe: EditRecipe,
+    onPreview: ((EditRecipe) -> EditRecipe) -> Unit,
+    onCommit: (String) -> Unit,
     onUpdate: (String, (EditRecipe) -> EditRecipe) -> Unit
 ) {
     Column(
@@ -495,11 +522,11 @@ private fun ToneAndGndControls(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        StudioSlider("N5 Exposure", "%+.2f EV".format(recipe.exposureEv), recipe.exposureEv, -4f..4f) { v ->
-            onUpdate("Exposure") { it.copy(exposureEv = v) }
+        StudioSlider("N5 Exposure", "%+.2f EV".format(recipe.exposureEv), recipe.exposureEv, -4f..4f, onFinished = { onCommit("Exposure") }) { v ->
+            onPreview { it.copy(exposureEv = v) }
         }
-        StudioSlider("AgX Contrast", "%.2f×".format(recipe.agxContrast), recipe.agxContrast, 0.6f..1.5f) { v ->
-            onUpdate("Contrast") { it.copy(agxContrast = v) }
+        StudioSlider("AgX Contrast", "%.2f×".format(recipe.agxContrast), recipe.agxContrast, 0.6f..1.5f, onFinished = { onCommit("Contrast") }) { v ->
+            onPreview { it.copy(agxContrast = v) }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -510,12 +537,12 @@ private fun ToneAndGndControls(
             Switch(checked = recipe.gndEnabled, onCheckedChange = { on -> onUpdate("Virtual GND") { it.copy(gndEnabled = on) } })
         }
         if (recipe.gndEnabled) {
-            StudioSlider("Sky Trim EV", "%+.2f EV".format(recipe.gndSkyTrimEv), recipe.gndSkyTrimEv, -4f..1f) { v ->
-                onUpdate("GND Sky Trim") { it.copy(gndSkyTrimEv = v) }
+            StudioSlider("Sky Trim EV", "%+.2f EV".format(recipe.gndSkyTrimEv), recipe.gndSkyTrimEv, -4f..1f, onFinished = { onCommit("GND Sky Trim") }) { v ->
+                onPreview { it.copy(gndSkyTrimEv = v) }
             }
         }
-        StudioSlider("N7 Straighten", "%+.1f°".format(recipe.straightenDeg), recipe.straightenDeg, -15f..15f) { v ->
-            onUpdate("Straighten") { it.copy(straightenDeg = v) }
+        StudioSlider("N7 Straighten", "%+.1f°".format(recipe.straightenDeg), recipe.straightenDeg, -15f..15f, onFinished = { onCommit("Straighten") }) { v ->
+            onPreview { it.copy(straightenDeg = v) }
         }
         Row(
             modifier = Modifier
@@ -535,6 +562,8 @@ private fun ToneAndGndControls(
 @Composable
 private fun LookDnaControls(
     recipe: EditRecipe,
+    onPreview: ((EditRecipe) -> EditRecipe) -> Unit,
+    onCommit: (String) -> Unit,
     onUpdate: (String, (EditRecipe) -> EditRecipe) -> Unit,
     onPickReferencePhoto: () -> Unit
 ) {
@@ -569,14 +598,14 @@ private fun LookDnaControls(
         ) {
             Text("Extract Single-Photo Look DNA (33³ OKLab Reinhard)", color = EmberfrostColors.FrostCyan, fontSize = 11.sp)
         }
-        StudioSlider("3D LUT Strength", "${(recipe.lutStrength * 100).toInt()}%", recipe.lutStrength, 0f..1f) { v ->
-            onUpdate("LUT Strength") { it.copy(lutStrength = v) }
+        StudioSlider("3D LUT Strength", "${(recipe.lutStrength * 100).toInt()}%", recipe.lutStrength, 0f..1f, onFinished = { onCommit("LUT Strength") }) { v ->
+            onPreview { it.copy(lutStrength = v) }
         }
-        StudioSlider("White Balance", "${recipe.whiteBalanceKelvin}K", recipe.whiteBalanceKelvin.toFloat(), 2000f..10000f) { v ->
-            onUpdate("WB Kelvin") { it.copy(whiteBalanceKelvin = v.toInt()) }
+        StudioSlider("White Balance", "${recipe.whiteBalanceKelvin}K", recipe.whiteBalanceKelvin.toFloat(), 2000f..10000f, onFinished = { onCommit("WB Kelvin") }) { v ->
+            onPreview { it.copy(whiteBalanceKelvin = v.toInt()) }
         }
-        StudioSlider("Tint (M ↔ G)", "%+.2f".format(recipe.whiteBalanceTint), recipe.whiteBalanceTint, -1f..1f) { v ->
-            onUpdate("WB Tint") { it.copy(whiteBalanceTint = v) }
+        StudioSlider("Tint (M ↔ G)", "%+.2f".format(recipe.whiteBalanceTint), recipe.whiteBalanceTint, -1f..1f, onFinished = { onCommit("WB Tint") }) { v ->
+            onPreview { it.copy(whiteBalanceTint = v) }
         }
     }
 }
@@ -584,6 +613,8 @@ private fun LookDnaControls(
 @Composable
 private fun VirtualGlassAnd3dRelightControls(
     recipe: EditRecipe,
+    onPreview: ((EditRecipe) -> EditRecipe) -> Unit,
+    onCommit: (String) -> Unit,
     onUpdate: (String, (EditRecipe) -> EditRecipe) -> Unit
 ) {
     Column(
@@ -609,11 +640,11 @@ private fun VirtualGlassAnd3dRelightControls(
             }
         }
         if (recipe.lensDna != RecipeLensDna.NONE) {
-            StudioSlider("Bokeh Radius", "${recipe.maxBokehRadiusPx.toInt()} px", recipe.maxBokehRadiusPx, 0f..36f) { v ->
-                onUpdate("Bokeh Radius") { it.copy(maxBokehRadiusPx = v) }
+            StudioSlider("Bokeh Radius", "${recipe.maxBokehRadiusPx.toInt()} px", recipe.maxBokehRadiusPx, 0f..36f, onFinished = { onCommit("Bokeh Radius") }) { v ->
+                onPreview { it.copy(maxBokehRadiusPx = v) }
             }
-            StudioSlider("Focus Depth", "%.2f".format(recipe.focusDepth), recipe.focusDepth, 0f..1f) { v ->
-                onUpdate("Focus Plane") { it.copy(focusDepth = v) }
+            StudioSlider("Focus Depth", "%.2f".format(recipe.focusDepth), recipe.focusDepth, 0f..1f, onFinished = { onCommit("Focus Plane") }) { v ->
+                onPreview { it.copy(focusDepth = v) }
             }
         }
 
@@ -626,8 +657,8 @@ private fun VirtualGlassAnd3dRelightControls(
             Switch(checked = recipe.halationEnabled, onCheckedChange = { on -> onUpdate("Halation") { it.copy(halationEnabled = on) } })
         }
         if (recipe.halationEnabled) {
-            StudioSlider("Halation Glow", "${(recipe.halationStrength * 100).toInt()}%", recipe.halationStrength, 0f..1f) { v ->
-                onUpdate("Halation Strength") { it.copy(halationStrength = v) }
+            StudioSlider("Halation Glow", "${(recipe.halationStrength * 100).toInt()}%", recipe.halationStrength, 0f..1f, onFinished = { onCommit("Halation") }) { v ->
+                onPreview { it.copy(halationStrength = v) }
             }
         }
 
@@ -645,7 +676,6 @@ private fun VirtualGlassAnd3dRelightControls(
         }
 
         if (recipe.relightEnabled) {
-            // Interactive XY 3D Key Light Drag Pad
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -658,11 +688,13 @@ private fun VirtualGlassAnd3dRelightControls(
                         .background(EmberfrostColors.ObsidianBg)
                         .border(1.dp, EmberfrostColors.FrostCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                         .pointerInput(Unit) {
-                            detectDragGestures { change, _ ->
+                            detectDragGestures(
+                                onDragEnd = { onCommit("Move Key Light") }
+                            ) { change, _ ->
                                 change.consume()
                                 val nx = ((change.position.x / size.width.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
                                 val ny = (1f - (change.position.y / size.height.toFloat()) * 2f).coerceIn(-1f, 1f)
-                                onUpdate("Move Key Light") { it.copy(keyLightX = nx, keyLightY = ny) }
+                                onPreview { it.copy(keyLightX = nx, keyLightY = ny) }
                             }
                         }
                 ) {
@@ -678,11 +710,11 @@ private fun VirtualGlassAnd3dRelightControls(
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    StudioSlider("Key Power", "%.2f".format(recipe.keyLightIntensity), recipe.keyLightIntensity, 0f..2f) { v ->
-                        onUpdate("Key Intensity") { it.copy(keyLightIntensity = v) }
+                    StudioSlider("Key Power", "%.2f".format(recipe.keyLightIntensity), recipe.keyLightIntensity, 0f..2f, onFinished = { onCommit("Key Intensity") }) { v ->
+                        onPreview { it.copy(keyLightIntensity = v) }
                     }
-                    StudioSlider("Rim Graze", "%.2f".format(recipe.rimLightIntensity), recipe.rimLightIntensity, 0f..2f) { v ->
-                        onUpdate("Rim Intensity") { it.copy(rimLightIntensity = v) }
+                    StudioSlider("Rim Graze", "%.2f".format(recipe.rimLightIntensity), recipe.rimLightIntensity, 0f..2f, onFinished = { onCommit("Rim Intensity") }) { v ->
+                        onPreview { it.copy(rimLightIntensity = v) }
                     }
                 }
             }
@@ -695,6 +727,8 @@ private fun MaterialAntiSlopControls(
     recipe: EditRecipe,
     activeMaskPreview: String?,
     onSelectMaskPreview: (String) -> Unit,
+    onPreview: ((EditRecipe) -> EditRecipe) -> Unit,
+    onCommit: (String) -> Unit,
     onUpdate: (String, (EditRecipe) -> EditRecipe) -> Unit
 ) {
     Column(
@@ -715,14 +749,14 @@ private fun MaterialAntiSlopControls(
                 StudioChip("Mask: $mask", activeMaskPreview == mask) { onSelectMaskPreview(mask) }
             }
         }
-        StudioSlider("Skin Pore Texture Keep", "${(recipe.skinTexturePreserve * 100).toInt()}%", recipe.skinTexturePreserve, 0.75f..1.0f) { v ->
-            onUpdate("Skin Texture") { it.copy(skinTexturePreserve = v) }
+        StudioSlider("Skin Pore Texture Keep", "${(recipe.skinTexturePreserve * 100).toInt()}%", recipe.skinTexturePreserve, 0.75f..1.0f, onFinished = { onCommit("Skin Texture") }) { v ->
+            onPreview { it.copy(skinTexturePreserve = v) }
         }
-        StudioSlider("Structure Micro-Contrast", "%.2f".format(recipe.structureMicroContrast), recipe.structureMicroContrast, 0f..EditRecipe.MAX_SAFE_MICRO_CONTRAST) { v ->
-            onUpdate("Structure Contrast") { it.copy(structureMicroContrast = v) }
+        StudioSlider("Structure Micro-Contrast", "%.2f".format(recipe.structureMicroContrast), recipe.structureMicroContrast, 0f..EditRecipe.MAX_SAFE_MICRO_CONTRAST, onFinished = { onCommit("Structure Contrast") }) { v ->
+            onPreview { it.copy(structureMicroContrast = v) }
         }
-        StudioSlider("Sky Bilateral Denoise", "%.1f σ".format(recipe.skyDenoiseSpatial), recipe.skyDenoiseSpatial, 0.5f..4.0f) { v ->
-            onUpdate("Sky Denoise") { it.copy(skyDenoiseSpatial = v) }
+        StudioSlider("Sky Bilateral Denoise", "%.1f σ".format(recipe.skyDenoiseSpatial), recipe.skyDenoiseSpatial, 0.5f..4.0f, onFinished = { onCommit("Sky Denoise") }) { v ->
+            onPreview { it.copy(skyDenoiseSpatial = v) }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -733,8 +767,8 @@ private fun MaterialAntiSlopControls(
             Switch(checked = recipe.filmGrainEnabled, onCheckedChange = { on -> onUpdate("Film Grain") { it.copy(filmGrainEnabled = on) } })
         }
         if (recipe.filmGrainEnabled) {
-            StudioSlider("Grain Sigma", "%.3f".format(recipe.filmGrainSigma), recipe.filmGrainSigma, 0f..0.08f) { v ->
-                onUpdate("Grain Amount") { it.copy(filmGrainSigma = v) }
+            StudioSlider("Grain Sigma", "%.3f".format(recipe.filmGrainSigma), recipe.filmGrainSigma, 0f..0.08f, onFinished = { onCommit("Grain Amount") }) { v ->
+                onPreview { it.copy(filmGrainSigma = v) }
             }
         }
     }
@@ -743,7 +777,8 @@ private fun MaterialAntiSlopControls(
 @Composable
 private fun AtmosphereDehazeGlareControls(
     recipe: EditRecipe,
-    onUpdate: (String, (EditRecipe) -> EditRecipe) -> Unit
+    onPreview: ((EditRecipe) -> EditRecipe) -> Unit,
+    onCommit: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -758,11 +793,11 @@ private fun AtmosphereDehazeGlareControls(
             color = EmberfrostColors.AmberWarn,
             fontSize = 10.sp
         )
-        StudioSlider("Koschmieder Dehaze β", "%.2f".format(recipe.dehazeBeta), recipe.dehazeBeta, 0f..2.0f) { v ->
-            onUpdate("Dehaze") { it.copy(dehazeBeta = v) }
+        StudioSlider("Koschmieder Dehaze β", "%.2f".format(recipe.dehazeBeta), recipe.dehazeBeta, 0f..2.0f, onFinished = { onCommit("Dehaze") }) { v ->
+            onPreview { it.copy(dehazeBeta = v) }
         }
-        StudioSlider("Software Glare Suppression", "${(recipe.softwareGlareSuppression * 100).toInt()}%", recipe.softwareGlareSuppression, 0f..1.0f) { v ->
-            onUpdate("Software Glare") { it.copy(softwareGlareSuppression = v) }
+        StudioSlider("Software Glare Suppression", "${(recipe.softwareGlareSuppression * 100).toInt()}%", recipe.softwareGlareSuppression, 0f..1.0f, onFinished = { onCommit("Software Glare") }) { v ->
+            onPreview { it.copy(softwareGlareSuppression = v) }
         }
     }
 }
@@ -773,6 +808,7 @@ private fun StudioSlider(
     valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    onFinished: () -> Unit = {},
     onChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -786,13 +822,14 @@ private fun StudioSlider(
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
+            onValueChangeFinished = onFinished,
             valueRange = range,
             colors = SliderDefaults.colors(
                 thumbColor = EmberfrostColors.EmberPrimary,
                 activeTrackColor = EmberfrostColors.EmberPrimary,
                 inactiveTrackColor = EmberfrostColors.SurfaceElevated
             ),
-            modifier = Modifier.height(28.dp)
+            modifier = Modifier.height(38.dp)
         )
     }
 }
