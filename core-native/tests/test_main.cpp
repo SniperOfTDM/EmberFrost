@@ -3,7 +3,10 @@
 #include "alignment/rolling_shutter.hpp"
 #include "alignment/tile_aligner.hpp"
 #include "bayer/bayer_kernel_merge.hpp"
+#include "bayer/hot_pixel_filter.hpp"
 #include "bayer/malvar_demosaic.hpp"
+#include "color/color_calibration.hpp"
+#include "color/lateral_ca.hpp"
 #include "color/oklab_lut.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
@@ -573,6 +576,76 @@ void test_n3_virtual_nd_and_peak_splash() {
     std::cout << "[PASS] test_n3_virtual_nd_and_peak_splash (k_peak=" << res.peak_splash_frame_index << ")\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 11: Pre-Demosaic Bayer Hot-Pixel & Dead-Pixel Impulse Filter
+// ---------------------------------------------------------------------------
+void test_bayer_hot_pixel_filter() {
+    const int w = 32, h = 32;
+    std::vector<float> cfa(static_cast<size_t>(w) * h, 0.20f);
+    // Inject isolated hot pixel at (10, 10) and dead pixel at (20, 20)
+    cfa[10u * w + 10u] = 0.98f;
+    cfa[20u * w + 20u] = 0.0f;
+
+    HotPixelFilterConfig cfg;
+    cfg.width = w;
+    cfg.height = h;
+    cfg.impulse_threshold = 0.12f;
+    cfg.ratio_threshold = 2.5f;
+
+    HotPixelFilterStats stats{};
+    auto cleaned = suppress_bayer_hot_pixels(cfa.data(), cfg, &stats);
+    check_true("hot_pixel_count == 1", stats.hot_pixels_corrected == 1);
+    check_true("dead_pixel_count == 1", stats.dead_pixels_corrected == 1);
+    check_near("hot_pixel_restored_to_median", cleaned[10u * w + 10u], 0.20, 1e-5);
+    check_near("dead_pixel_restored_to_median", cleaned[20u * w + 20u], 0.20, 1e-5);
+    std::cout << "[PASS] test_bayer_hot_pixel_filter\n";
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: Planckian Kelvin WB, Bradford D65 Adaptation & Camera CCM
+// ---------------------------------------------------------------------------
+void test_color_calibration_and_lateral_ca() {
+    // At D65 (~6504K) with zero tint, RGB WB gains must be nearly neutral (1, 1, 1, 1)
+    auto wb_d65 = kelvin_tint_to_wb_gains(6504.0f, 0.0f);
+    check_near("wb_d65.r", wb_d65[0], 1.0, 0.05);
+    check_near("wb_d65.g", wb_d65[1], 1.0, 1e-5);
+    check_near("wb_d65.b", wb_d65[3], 1.0, 0.05);
+
+    // Warm tungsten 2800K scene needs strong blue gain > red gain to neutralize
+    auto wb_tungsten = kelvin_tint_to_wb_gains(2800.0f, 0.0f);
+    check_true("wb_2800K_blue_exceeds_red", wb_tungsten[3] > wb_tungsten[0] * 1.8f);
+
+    // Bradford adaptation from D65 to D65 must equal identity matrix
+    Mat3 id_brad = compute_bradford_adaptation_to_d65(Vec3{0.95047, 1.0, 1.08883});
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            check_near("bradford_d65_identity", id_brad(r, c), (r == c ? 1.0 : 0.0), 1e-6);
+        }
+    }
+
+    // Lateral CA zero-distortion identity + nonzero radial red shift verification
+    const int w = 32, h = 32;
+    std::vector<float> rgb(static_cast<size_t>(w) * h * 3, 0.0f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+            rgb[i + 0] = static_cast<float>(x) / 31.0f;
+            rgb[i + 1] = 0.5f;
+            rgb[i + 2] = static_cast<float>(y) / 31.0f;
+        }
+    }
+    LateralCaConfig ca_cfg;
+    ca_cfg.width = w;
+    ca_cfg.height = h;
+    ca_cfg.red_k1 = 0.02f;
+    auto ca_out = correct_lateral_chromatic_aberration(rgb.data(), ca_cfg);
+    // Green channel untouched; optical center pixel unaffected; edge red shifted slightly inward/outward
+    check_near("ca_green_untouched", ca_out[(16u * w + 28u) * 3u + 1u], 0.5, 1e-6);
+    check_near("ca_center_red_untouched", ca_out[(16u * w + 16u) * 3u + 0u], rgb[(16u * w + 16u) * 3u + 0u], 1e-3);
+    check_true("ca_edge_red_shifted", ca_out[(16u * w + 30u) * 3u + 0u] > rgb[(16u * w + 30u) * 3u + 0u]);
+    std::cout << "[PASS] test_color_calibration_and_lateral_ca\n";
+}
+
 } // namespace
 
 int main() {
@@ -586,6 +659,8 @@ int main() {
     test_guided_filter_and_virtual_gnd();
     test_n2_focus_stacking();
     test_n3_virtual_nd_and_peak_splash();
+    test_bayer_hot_pixel_filter();
+    test_color_calibration_and_lateral_ca();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";

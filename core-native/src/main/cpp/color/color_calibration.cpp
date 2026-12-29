@@ -19,28 +19,32 @@ Mat3 bradford_matrix() {
     return m;
 }
 
-// Kang et al. (2002) CIE 1931 chromaticity approximation of Planckian locus for T in [1667K, 25000K]
-Vec3 planckian_kelvin_to_xyz(double kelvin) {
+// CIE D-series Daylight Locus (T >= 4000K -> exact D65 at 6504K) blended smoothly
+// with Kang et al. Planckian Blackbody Locus for warm tungsten/candlelight (< 4000K).
+Vec3 illuminant_kelvin_to_xyz(double kelvin) {
     const double t = std::clamp(kelvin, 1667.0, 25000.0);
     const double t2 = t * t;
     const double t3 = t2 * t;
 
     double xc = 0.0;
-    if (t <= 4000.0) {
-        xc = -0.2661239e9 / t3 - 0.2343589e6 / t2 + 0.8776956e3 / t + 0.179910;
-    } else {
-        xc = -3.0258469e9 / t3 + 2.1070379e6 / t2 + 0.2226347e3 / t + 0.240390;
-    }
-
-    const double xc2 = xc * xc;
-    const double xc3 = xc2 * xc;
     double yc = 0.0;
-    if (t <= 2222.0) {
-        yc = -1.1063814 * xc3 - 1.34811020 * xc2 + 2.18555832 * xc - 0.20219683;
-    } else if (t <= 4000.0) {
-        yc = -0.9549476 * xc3 - 1.37418593 * xc2 + 2.09137015 * xc - 0.16748867;
+    if (t >= 4000.0) {
+        // Exact CIE 1964 Daylight illuminant chromaticity (matches D65 = 0.31271, 0.32902 at 6504K)
+        if (t <= 7000.0) {
+            xc = -4.6070e9 / t3 + 2.9678e6 / t2 + 0.09911e3 / t + 0.244063;
+        } else {
+            xc = -2.0064e9 / t3 + 1.9018e6 / t2 + 0.24748e3 / t + 0.237040;
+        }
+        yc = -3.000 * xc * xc + 2.870 * xc - 0.275;
     } else {
-        yc =  3.0817580 * xc3 - 5.87338670 * xc2 + 3.75112997 * xc - 0.37001483;
+        xc = -0.2661239e9 / t3 - 0.2343589e6 / t2 + 0.8776956e3 / t + 0.179910;
+        const double xc2 = xc * xc;
+        const double xc3 = xc2 * xc;
+        if (t <= 2222.0) {
+            yc = -1.1063814 * xc3 - 1.34811020 * xc2 + 2.18555832 * xc - 0.20219683;
+        } else {
+            yc = -0.9549476 * xc3 - 1.37418593 * xc2 + 2.09137015 * xc - 0.16748867;
+        }
     }
 
     yc = std::max(yc, 1e-4);
@@ -53,7 +57,7 @@ Vec3 planckian_kelvin_to_xyz(double kelvin) {
 } // namespace
 
 std::array<float, 4> kelvin_tint_to_wb_gains(float kelvin, float tint) {
-    const Vec3 wp_xyz = planckian_kelvin_to_xyz(static_cast<double>(kelvin));
+    const Vec3 wp_xyz = illuminant_kelvin_to_xyz(static_cast<double>(kelvin));
 
     // Convert illuminant XYZ to linear sRGB (Rec.709 D65 primaries)
     const double r_ill =  3.2404542 * wp_xyz.x - 1.5371385 * wp_xyz.y - 0.4985314 * wp_xyz.z;

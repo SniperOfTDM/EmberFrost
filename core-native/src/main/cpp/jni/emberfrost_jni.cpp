@@ -4,10 +4,20 @@
 #include "alignment/intrinsics.hpp"
 #include "alignment/rolling_shutter.hpp"
 #include "alignment/tile_aligner.hpp"
+#include "bayer/bayer_kernel_merge.hpp"
+#include "bayer/hot_pixel_filter.hpp"
+#include "bayer/malvar_demosaic.hpp"
+#include "color/color_calibration.hpp"
+#include "color/lateral_ca.hpp"
 #include "color/oklab_lut.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
+#include "math/guided_filter.hpp"
+#include "nature/focus_stack.hpp"
+#include "nature/virtual_gnd.hpp"
+#include "nature/virtual_nd.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -18,23 +28,37 @@ namespace {
 
 constexpr jint kMinLutSize = 2;
 constexpr jint kMaxLutSize = 129; // Matches Lut3D::parse_cube to prevent OOM abort under -fno-exceptions
+constexpr jint kMaxImageDim = 16384;
 
 bool is_valid_lut_size(jint lut_size) {
     return lut_size >= kMinLutSize && lut_size <= kMaxLutSize;
 }
 
-// Validates width > 0, height > 0, and exact byteLength == width * height * 3 using 64-bit arithmetic.
-bool validate_rgb8_buffer(jint width, jint height, jsize byte_len) {
-    if (width <= 0 || height <= 0 || byte_len <= 0) {
+bool is_valid_image_dims(jint width, jint height) {
+    return width > 0 && height > 0 && width <= kMaxImageDim && height <= kMaxImageDim;
+}
+
+// Overflow-safe 64-bit exact element count check: actual_len == width * height * channels
+bool validate_image_buffer(jint width, jint height, jint channels, jsize actual_len) {
+    if (!is_valid_image_dims(width, height) || channels <= 0 || actual_len <= 0) {
         return false;
     }
     const uint64_t w64 = static_cast<uint64_t>(width);
     const uint64_t h64 = static_cast<uint64_t>(height);
-    if (w64 > (std::numeric_limits<uint64_t>::max() / 3u) / h64) {
+    const uint64_t c64 = static_cast<uint64_t>(channels);
+    if (w64 > (std::numeric_limits<uint64_t>::max() / c64) / h64) {
         return false;
     }
-    const uint64_t expected_bytes = w64 * h64 * 3u;
-    return expected_bytes == static_cast<uint64_t>(byte_len);
+    return (w64 * h64 * c64) == static_cast<uint64_t>(actual_len);
+}
+
+emberfrost::BayerPattern decode_bayer_pattern(jint pattern_id) {
+    switch (pattern_id) {
+        case 1: return emberfrost::BayerPattern::GRBG;
+        case 2: return emberfrost::BayerPattern::GBRG;
+        case 3: return emberfrost::BayerPattern::BGGR;
+        default: return emberfrost::BayerPattern::RGGB;
+    }
 }
 
 std::vector<emberfrost::GyroSample> unpack_gyro(JNIEnv* env, jdoubleArray arr) {
@@ -63,6 +87,46 @@ std::vector<emberfrost::GyroSample> unpack_gyro(JNIEnv* env, jdoubleArray arr) {
     return samples;
 }
 
+jfloatArray make_float_array(JNIEnv* env, const std::vector<float>& vec) {
+    if (vec.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        return nullptr;
+    }
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(vec.size()));
+    if (out != nullptr && !vec.empty()) {
+        env->SetFloatArrayRegion(out, 0, static_cast<jsize>(vec.size()), vec.data());
+    }
+    return out;
+}
+
+jshortArray make_short_array_from_u16(JNIEnv* env, const std::vector<uint16_t>& vec) {
+    if (vec.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        return nullptr;
+    }
+    jshortArray out = env->NewShortArray(static_cast<jsize>(vec.size()));
+    if (out != nullptr && !vec.empty()) {
+        env->SetShortArrayRegion(
+            out, 0, static_cast<jsize>(vec.size()),
+            reinterpret_cast<const jshort*>(vec.data())
+        );
+    }
+    return out;
+}
+
+bool copy_jfloat_array(JNIEnv* env, jfloatArray arr, std::vector<float>& dst) {
+    if (arr == nullptr) return false;
+    const jsize len = env->GetArrayLength(arr);
+    if (len < 0) return false;
+    dst.resize(static_cast<size_t>(len));
+    if (len > 0) {
+        env->GetFloatArrayRegion(arr, 0, len, dst.data());
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 extern "C" {
@@ -73,9 +137,9 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_engineVersion(
     jobject /* thiz */
 ) {
 #if defined(__ARM_NEON) || defined(__aarch64__)
-    const char* banner = "Emberfrost Native Core 0.3.1 (C++20 + ARM NEON)";
+    const char* banner = "Emberfrost Native Core 0.5.0 (C++20 + ARM NEON)";
 #else
-    const char* banner = "Emberfrost Native Core 0.3.1 (C++20 Scalar)";
+    const char* banner = "Emberfrost Native Core 0.5.0 (C++20 x86_64/Scalar)";
 #endif
     return env->NewStringUTF(banner);
 }
@@ -129,8 +193,8 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_bakeReinhardLutRgba1
 
     const jsize src_len = env->GetArrayLength(srcRgb8);
     const jsize ref_len = env->GetArrayLength(refRgb8);
-    if (!validate_rgb8_buffer(srcW, srcH, src_len) ||
-        !validate_rgb8_buffer(refW, refH, ref_len)) {
+    if (!validate_image_buffer(srcW, srcH, 3, src_len) ||
+        !validate_image_buffer(refW, refH, 3, ref_len)) {
         return nullptr;
     }
 
@@ -146,19 +210,7 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_bakeReinhardLutRgba1
     const auto src_m = emberfrost::compute_oklab_moments_srgb8(src_buf.data(), srcW, srcH);
     const auto ref_m = emberfrost::compute_oklab_moments_srgb8(ref_buf.data(), refW, refH);
     const auto lut = emberfrost::Lut3D::bake_reinhard_look_dna(src_m, ref_m, lutSize, strength);
-    const auto half_rgba = lut.to_rgba16f();
-
-    if (half_rgba.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
-        return nullptr;
-    }
-    jshortArray res = env->NewShortArray(static_cast<jsize>(half_rgba.size()));
-    if (res != nullptr) {
-        env->SetShortArrayRegion(
-            res, 0, static_cast<jsize>(half_rgba.size()),
-            reinterpret_cast<const jshort*>(half_rgba.data())
-        );
-    }
-    return res;
+    return make_short_array_from_u16(env, lut.to_rgba16f());
 }
 
 JNIEXPORT jshortArray JNICALL
@@ -171,18 +223,285 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_createIdentityLutRgb
         return nullptr;
     }
     const auto lut = emberfrost::Lut3D::identity(lutSize);
-    const auto half_rgba = lut.to_rgba16f();
-    if (half_rgba.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+    return make_short_array_from_u16(env, lut.to_rgba16f());
+}
+
+JNIEXPORT jshortArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_parseCubeLutRgba16f(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring cubeText,
+    jintArray outSize
+) {
+    if (cubeText == nullptr) return nullptr;
+    const char* chars = env->GetStringUTFChars(cubeText, nullptr);
+    if (chars == nullptr) return nullptr;
+    const std::string text(chars);
+    env->ReleaseStringUTFChars(cubeText, chars);
+
+    emberfrost::Lut3D lut;
+    if (!emberfrost::Lut3D::parse_cube(text, lut) || !is_valid_lut_size(lut.size)) {
         return nullptr;
     }
-    jshortArray res = env->NewShortArray(static_cast<jsize>(half_rgba.size()));
-    if (res != nullptr) {
-        env->SetShortArrayRegion(
-            res, 0, static_cast<jsize>(half_rgba.size()),
-            reinterpret_cast<const jshort*>(half_rgba.data())
-        );
+    if (outSize != nullptr && env->GetArrayLength(outSize) >= 1) {
+        const jint sz = lut.size;
+        env->SetIntArrayRegion(outSize, 0, 1, &sz);
     }
-    return res;
+    return make_short_array_from_u16(env, lut.to_rgba16f());
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_kelvinTintToWbGains(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloat kelvin,
+    jfloat tint
+) {
+    const auto gains = emberfrost::kelvin_tint_to_wb_gains(kelvin, tint);
+    return make_float_array(env, {gains[0], gains[1], gains[2], gains[3]});
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_linearizeRaw16(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jshortArray rawCfa16,
+    jint width,
+    jint height,
+    jint bayerPattern,
+    jfloatArray blackLevel4,
+    jfloat whiteLevel,
+    jfloatArray lscGains4,
+    jint lscW,
+    jint lscH
+) {
+    if (rawCfa16 == nullptr || blackLevel4 == nullptr) return nullptr;
+    const jsize raw_len = env->GetArrayLength(rawCfa16);
+    if (!validate_image_buffer(width, height, 1, raw_len) || env->GetArrayLength(blackLevel4) != 4) {
+        return nullptr;
+    }
+
+    std::vector<uint16_t> raw_u16(static_cast<size_t>(raw_len));
+    env->GetShortArrayRegion(rawCfa16, 0, raw_len, reinterpret_cast<jshort*>(raw_u16.data()));
+    jfloat bl[4];
+    env->GetFloatArrayRegion(blackLevel4, 0, 4, bl);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+
+    emberfrost::LensShadingMap lsc_map;
+    bool has_lsc = false;
+    if (lscGains4 != nullptr && lscW > 0 && lscH > 0) {
+        const jsize lsc_len = env->GetArrayLength(lscGains4);
+        if (validate_image_buffer(lscW, lscH, 4, lsc_len)) {
+            lsc_map.width = lscW;
+            lsc_map.height = lscH;
+            if (copy_jfloat_array(env, lscGains4, lsc_map.gains)) {
+                has_lsc = true;
+            }
+        }
+    }
+
+    emberfrost::RawLinearizeParams params;
+    params.pattern = decode_bayer_pattern(bayerPattern);
+    params.black_level = {bl[0], bl[1], bl[2], bl[3]};
+    params.white_level = whiteLevel;
+    params.lsc = has_lsc ? &lsc_map : nullptr;
+
+    return make_float_array(env, emberfrost::linearize_raw16(raw_u16.data(), width, height, params));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_suppressBayerHotPixels(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray linearCfa,
+    jint width,
+    jint height,
+    jint bayerPattern,
+    jfloat impulseThreshold,
+    jfloat ratioThreshold
+) {
+    if (linearCfa == nullptr || !validate_image_buffer(width, height, 1, env->GetArrayLength(linearCfa))) {
+        return nullptr;
+    }
+    std::vector<float> cfa;
+    if (!copy_jfloat_array(env, linearCfa, cfa)) return nullptr;
+
+    emberfrost::HotPixelFilterConfig cfg;
+    cfg.width = width;
+    cfg.height = height;
+    cfg.pattern = decode_bayer_pattern(bayerPattern);
+    cfg.impulse_threshold = impulseThreshold;
+    cfg.ratio_threshold = ratioThreshold;
+
+    return make_float_array(env, emberfrost::suppress_bayer_hot_pixels(cfa.data(), cfg));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_demosaicMalvarHeCutler(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray linearCfa,
+    jint width,
+    jint height,
+    jint bayerPattern
+) {
+    if (linearCfa == nullptr || !validate_image_buffer(width, height, 1, env->GetArrayLength(linearCfa))) {
+        return nullptr;
+    }
+    std::vector<float> cfa;
+    if (!copy_jfloat_array(env, linearCfa, cfa)) return nullptr;
+    return make_float_array(env, emberfrost::demosaic_malvar_he_cutler(cfa.data(), width, height, decode_bayer_pattern(bayerPattern)));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_applyCameraColorCalibration(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray linearRgb,
+    jint width,
+    jint height,
+    jfloatArray wbGains4,
+    jfloatArray ccm3x3RowMajor,
+    jfloat exposureGain
+) {
+    if (linearRgb == nullptr || wbGains4 == nullptr || ccm3x3RowMajor == nullptr) return nullptr;
+    if (!validate_image_buffer(width, height, 3, env->GetArrayLength(linearRgb)) ||
+        env->GetArrayLength(wbGains4) != 4 || env->GetArrayLength(ccm3x3RowMajor) != 9) {
+        return nullptr;
+    }
+    std::vector<float> rgb, wb, ccm_f;
+    if (!copy_jfloat_array(env, linearRgb, rgb) ||
+        !copy_jfloat_array(env, wbGains4, wb) ||
+        !copy_jfloat_array(env, ccm3x3RowMajor, ccm_f)) {
+        return nullptr;
+    }
+
+    emberfrost::CameraColorCalibration cal;
+    cal.wb_gains = {wb[0], wb[1], wb[2], wb[3]};
+    for (int i = 0; i < 9; ++i) {
+        cal.ccm.m[static_cast<size_t>(i)] = static_cast<double>(ccm_f[static_cast<size_t>(i)]);
+    }
+    cal.exposure_gain = exposureGain;
+    return make_float_array(env, emberfrost::apply_camera_color_calibration(rgb.data(), width, height, cal));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_correctLateralCa(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray linearRgb,
+    jint width,
+    jint height,
+    jfloat redK1,
+    jfloat redK2,
+    jfloat blueK1,
+    jfloat blueK2
+) {
+    if (linearRgb == nullptr || !validate_image_buffer(width, height, 3, env->GetArrayLength(linearRgb))) {
+        return nullptr;
+    }
+    std::vector<float> rgb;
+    if (!copy_jfloat_array(env, linearRgb, rgb)) return nullptr;
+
+    emberfrost::LateralCaConfig cfg;
+    cfg.width = width;
+    cfg.height = height;
+    cfg.red_k1 = redK1;
+    cfg.red_k2 = redK2;
+    cfg.blue_k1 = blueK1;
+    cfg.blue_k2 = blueK2;
+    return make_float_array(env, emberfrost::correct_lateral_chromatic_aberration(rgb.data(), cfg));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_blendSemanticVirtualGnd(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray shortRgb,
+    jfloatArray longRgb,
+    jint width,
+    jint height,
+    jfloatArray skyMask,
+    jint maskW,
+    jint maskH,
+    jfloat evSkyTrim
+) {
+    if (shortRgb == nullptr || longRgb == nullptr || skyMask == nullptr) return nullptr;
+    if (!validate_image_buffer(width, height, 3, env->GetArrayLength(shortRgb)) ||
+        !validate_image_buffer(width, height, 3, env->GetArrayLength(longRgb)) ||
+        !validate_image_buffer(maskW, maskH, 1, env->GetArrayLength(skyMask))) {
+        return nullptr;
+    }
+    std::vector<float> s_rgb, l_rgb, mask;
+    if (!copy_jfloat_array(env, shortRgb, s_rgb) ||
+        !copy_jfloat_array(env, longRgb, l_rgb) ||
+        !copy_jfloat_array(env, skyMask, mask)) {
+        return nullptr;
+    }
+
+    emberfrost::VirtualGndConfig cfg;
+    cfg.width = width;
+    cfg.height = height;
+    cfg.mask_width = maskW;
+    cfg.mask_height = maskH;
+    cfg.ev_sky_trim = evSkyTrim;
+    return make_float_array(env, emberfrost::blend_semantic_virtual_gnd(s_rgb.data(), l_rgb.data(), mask.data(), cfg));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_floatRgbToHalfPacked(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray linearRgb,
+    jint width,
+    jint height
+) {
+    // Kept for completeness; actual half-float conversion returns shortArray via float32ToFloat16Array
+    (void)env; (void)linearRgb; (void)width; (void)height;
+    return nullptr;
+}
+
+JNIEXPORT jshortArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_float32ToFloat16Array(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray values
+) {
+    if (values == nullptr) return nullptr;
+    std::vector<float> src;
+    if (!copy_jfloat_array(env, values, src)) return nullptr;
+    std::vector<uint16_t> halfs(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+        halfs[i] = emberfrost::float32_to_float16(src[i]);
+    }
+    return make_short_array_from_u16(env, halfs);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_float16ToFloat32Array(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jshortArray halfValues
+) {
+    if (halfValues == nullptr) return nullptr;
+    const jsize len = env->GetArrayLength(halfValues);
+    if (len < 0) return nullptr;
+    std::vector<uint16_t> src(static_cast<size_t>(len));
+    if (len > 0) {
+        env->GetShortArrayRegion(halfValues, 0, len, reinterpret_cast<jshort*>(src.data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return nullptr;
+        }
+    }
+    std::vector<float> out(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+        out[i] = emberfrost::float16_to_float32(src[i]);
+    }
+    return make_float_array(env, out);
 }
 
 } // extern "C"
