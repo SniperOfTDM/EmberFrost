@@ -25,6 +25,7 @@ rootProject.name = "EmberfrostCamera"
 include(
     ":app",
     ":core-camera",
+    ":core-video",
     ":core-native",
     ":core-gl",
     ":core-ml",

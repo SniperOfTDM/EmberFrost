@@ -13,8 +13,8 @@ android {
         applicationId = "com.sniperoftdm.emberfrost"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 17
-        versionName = "1.5.0"
+        versionCode = 18
+        versionName = "1.6.0"
 
         ndk {
             val dualAbi = findProperty("emberfrost.dualAbi")?.toString()?.toBoolean() == true
@@ -62,6 +62,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core-camera"))
+    implementation(project(":core-video"))
     implementation(project(":core-native"))
     implementation(project(":core-gl"))
     implementation(project(":core-ml"))
