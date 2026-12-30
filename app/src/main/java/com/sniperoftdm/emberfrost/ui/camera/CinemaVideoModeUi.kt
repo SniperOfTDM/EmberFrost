@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +18,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -47,6 +50,8 @@ import com.sniperoftdm.emberfrost.video.AudioSampleRate
 import com.sniperoftdm.emberfrost.video.AudioTelemetryState
 import com.sniperoftdm.emberfrost.video.BitrateCalculator
 import com.sniperoftdm.emberfrost.video.BitratePreset
+import com.sniperoftdm.emberfrost.video.EffectiveVideoCapabilities
+import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
 import com.sniperoftdm.emberfrost.video.VideoCodecOption
 import com.sniperoftdm.emberfrost.video.VideoContainerFormat
 import com.sniperoftdm.emberfrost.video.VideoHdrMode
@@ -304,7 +309,10 @@ private fun AudioMeterChannelBar(
 
 /**
  * Compact Cinema Video Configuration Strip (Codec, Res/FPS, HDR, Container, Proxy, Stab, Desqueeze, Log LUT & Audio).
+ * Strictly filters resolution and FPS chips against effective intersected sensor+codec capabilities
+ * and uses FlowRow wrapping so no option ever clips off-screen.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CinemaVideoSettingsDrawer(
     config: VideoRecordingConfig,
@@ -319,9 +327,14 @@ fun CinemaVideoSettingsDrawer(
     onSelectDesqueeze: (AnamorphicDesqueeze) -> Unit,
     onSelectLogPreview: (LogPreviewProfile) -> Unit,
     onSelectLutMode: (MonitorLutMode) -> Unit,
+    effectiveCapabilities: EffectiveVideoCapabilities = VideoCapabilitiesProber.intersectFromProbed(config.codec, emptyList(), null),
+    onCapabilityClampNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val bitrateMbps = BitrateCalculator.computeBitrateBps(config) / 1_000_000f
+    val supportedRes = effectiveCapabilities.supportedResolutions
+    val supportedFps = effectiveCapabilities.supportedFpsFor(config.resolution).ifEmpty { listOf(30) }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -336,30 +349,50 @@ fun CinemaVideoSettingsDrawer(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("CINEMA VIDEO DECK", color = EmberfrostColors.EmberPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            Text(
+                text = "VIDEO SETTINGS · MAX ${effectiveCapabilities.auditReport.effectiveMax.label}",
+                color = EmberfrostColors.EmberPrimary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            )
             Text("${"%.0f".format(bitrateMbps)} Mbps · ${config.container.label}", color = EmberfrostColors.FrostCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
 
-        // Row 1: Codec + Resolution + FPS + HDR
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        // Group 1: Codec + Sensor-Clamped Resolution + FPS
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             VideoCodecOption.entries.forEach { c ->
-                VideoSettingChip(c.label, config.codec == c) { onUpdateConfig(config.copy(codec = c)) }
+                VideoSettingChip(c.label, config.codec == c) {
+                    val clamped = VideoCapabilitiesProber.clampConfig(config.copy(codec = c), effectiveCapabilities)
+                    onUpdateConfig(clamped.config)
+                    clamped.friendlyNotice?.let(onCapabilityClampNotice)
+                }
             }
-            VideoResolutionPreset.entries.forEach { r ->
-                VideoSettingChip(r.label, config.resolution == r) { onUpdateConfig(config.copy(resolution = r)) }
+            supportedRes.forEach { r ->
+                VideoSettingChip(r.label, config.resolution == r) {
+                    val clamped = VideoCapabilitiesProber.clampConfig(config.copy(resolution = r), effectiveCapabilities)
+                    onUpdateConfig(clamped.config)
+                    clamped.friendlyNotice?.let(onCapabilityClampNotice)
+                }
             }
-            listOf(24, 30, 60, 120).forEach { fps ->
-                VideoSettingChip("${fps}fps", config.fps == fps) { onUpdateConfig(config.copy(fps = fps)) }
+            supportedFps.forEach { fps ->
+                VideoSettingChip("${fps}fps", config.fps == fps) {
+                    val clamped = VideoCapabilitiesProber.clampConfig(config.copy(fps = fps), effectiveCapabilities)
+                    onUpdateConfig(clamped.config)
+                    clamped.friendlyNotice?.let(onCapabilityClampNotice)
+                }
             }
         }
 
-        // Row 2: HDR + Bitrate + Container + 1080p Proxy
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        // Group 2: HDR + Bitrate + Container + 1080p Proxy
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             VideoHdrMode.entries.forEach { h ->
                 VideoSettingChip(h.label, config.hdrMode == h) {
@@ -382,18 +415,19 @@ fun CinemaVideoSettingsDrawer(
             }
         }
 
-        // Row 3: Stabilization + Exposure Priority + Video AF + Desqueeze + Log Preview
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        // Group 3: Stabilization + Exposure Priority + Video AF
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             VideoStabilizationMode.entries.forEach { st ->
-                VideoSettingChip("Stab:${st.label}", videoControl.stabilizationMode == st) {
+                VideoSettingChip("Stab: ${st.label}", videoControl.stabilizationMode == st) {
                     onUpdateVideoControl(videoControl.copy(stabilizationMode = st))
                 }
             }
             ExposurePriorityMode.entries.forEach { pm ->
-                VideoSettingChip("Exp:${pm.label}", videoControl.priorityMode == pm) {
+                VideoSettingChip("Exp: ${pm.label}", videoControl.priorityMode == pm) {
                     onUpdateVideoControl(videoControl.copy(priorityMode = pm))
                 }
             }
@@ -404,13 +438,14 @@ fun CinemaVideoSettingsDrawer(
             }
         }
 
-        // Row 4: Desqueeze + Log Preview + LUT Bake/Monitor + Audio Route/Guard/Mute
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        // Group 4: Desqueeze + Log Preview + LUT Bake/Monitor + Audio Route/Guard/Mute
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             AnamorphicDesqueeze.entries.forEach { d ->
-                VideoSettingChip("Anam:${d.label}", desqueeze == d) { onSelectDesqueeze(d) }
+                VideoSettingChip("Anam: ${d.label}", desqueeze == d) { onSelectDesqueeze(d) }
             }
             LogPreviewProfile.entries.forEach { lp ->
                 VideoSettingChip(lp.label, logPreview == lp) { onSelectLogPreview(lp) }

@@ -253,6 +253,21 @@ fun EmberfrostViewfinderScreen(
     val videoVaultStore = remember(context) { VideoClipVaultStore(File(context.filesDir, "video_vault")) }
     var pauseResumeController by remember { mutableStateOf(VideoPauseResumeController()) }
     val probedVideoCodecs = remember { runCatching { VideoCapabilitiesProber.probeHardwareCodecs() }.getOrDefault(emptyList()) }
+    val effectiveVideoCapabilities = remember(telemetry.activeLens?.cameraId, videoConfig.codec, probedVideoCodecs) {
+        val sensorStreams = telemetry.activeLens?.capabilities?.videoOutputCapabilities
+            ?: telemetry.capability?.videoOutputCapabilities
+            ?: emptyList()
+        val codecInfo = probedVideoCodecs.firstOrNull { it.codec == videoConfig.codec }
+        VideoCapabilitiesProber.intersectFromProbed(videoConfig.codec, sensorStreams, codecInfo)
+    }
+
+    LaunchedEffect(effectiveVideoCapabilities) {
+        val clamped = VideoCapabilitiesProber.clampConfig(videoConfig, effectiveVideoCapabilities)
+        if (clamped.wasClamped) {
+            videoConfig = clamped.config
+            clamped.friendlyNotice?.let { savedToastMessage = it }
+        }
+    }
 
     LaunchedEffect(videoTransportState, videoConfig.fps, videoConfig.dropFrameTimecode) {
         while (videoTransportState == VideoRecordTransportState.RECORDING || videoTransportState == VideoRecordTransportState.PAUSED) {
@@ -1235,6 +1250,8 @@ fun EmberfrostViewfinderScreen(
                         desqueeze = monitorState.anamorphicDesqueeze,
                         logPreview = monitorState.logPreviewProfile,
                         lutMode = monitorState.monitorLutMode,
+                        effectiveCapabilities = effectiveVideoCapabilities,
+                        onCapabilityClampNotice = { savedToastMessage = it },
                         onUpdateConfig = { videoConfig = it },
                         onUpdateAudio = {
                             audioConfig = it
