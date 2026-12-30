@@ -182,10 +182,28 @@ fun SettingsAndLabScreen(
         ) {
             when (activeTab) {
                 SettingsSectionTab.ERGONOMICS -> {
-                    SettingsCard("Viewfinder Ergonomics & Hybrid HUD") {
+                    SettingsCard("Viewfinder Mode & Framing Guides") {
                         SettingSwitchRow(
-                            title = "Default to Cinema HUD Pro",
-                            subtitle = "Show 256-bin histogram, Zebra, False Color IRE & quota by default (otherwise clean Mirrorless)",
+                            title = "Start in Simple Mode",
+                            subtitle = "Clean consumer viewfinder on launch with EV, Focus, WB pills and 3 mode families",
+                            checked = prefs.defaultSimpleMode
+                        ) { onUpdatePrefs(prefs.copy(defaultSimpleMode = it)) }
+
+                        SettingSwitchRow(
+                            title = "3×3 Composition Grid",
+                            subtitle = "Subtle rule-of-thirds overlay (off by default in Simple Mode)",
+                            checked = prefs.gridLinesEnabled
+                        ) { onUpdatePrefs(prefs.copy(gridLinesEnabled = it)) }
+
+                        SettingSwitchRow(
+                            title = "Horizon Level Tick",
+                            subtitle = "Shows a subtle horizon indicator when device tilt exceeds 2°",
+                            checked = prefs.horizonTickEnabled
+                        ) { onUpdatePrefs(prefs.copy(horizonTickEnabled = it)) }
+
+                        SettingSwitchRow(
+                            title = "Open Studio Bottom Drawer by Default",
+                            subtitle = "Auto-open Monitor / Format / Diagnostics drawer when entering Studio Mode",
                             checked = prefs.defaultCinemaHudPro
                         ) { onUpdatePrefs(prefs.copy(defaultCinemaHudPro = it)) }
 

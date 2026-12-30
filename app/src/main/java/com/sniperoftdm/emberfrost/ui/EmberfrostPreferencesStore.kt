@@ -5,10 +5,13 @@ import com.sniperoftdm.emberfrost.root.RootTurboSettings
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 
 data class EmberfrostUserPrefs(
+    val defaultSimpleMode: Boolean = true,
+    val gridLinesEnabled: Boolean = false,
+    val horizonTickEnabled: Boolean = true,
     val leftHandedErgonomics: Boolean = false,
     val defaultCinemaHudPro: Boolean = false,
     val hapticsEnabled: Boolean = true,
-    val defaultExportFormat: ExportFormat = ExportFormat.HYBRID_DNG_AND_JPEG,
+    val defaultExportFormat: ExportFormat = ExportFormat.JPEG_ONLY,
     val publishExportsToGallery: Boolean = true,
     val embedC2paIntegrityProof: Boolean = true,
     val rootSettings: RootTurboSettings = RootTurboSettings()
@@ -23,11 +26,14 @@ class EmberfrostPreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): EmberfrostUserPrefs {
-        val formatName = prefs.getString(KEY_EXPORT_FORMAT, ExportFormat.HYBRID_DNG_AND_JPEG.name)
+        val formatName = prefs.getString(KEY_EXPORT_FORMAT, ExportFormat.JPEG_ONLY.name)
         val format = runCatching { ExportFormat.valueOf(formatName ?: "") }
-            .getOrDefault(ExportFormat.HYBRID_DNG_AND_JPEG)
+            .getOrDefault(ExportFormat.JPEG_ONLY)
 
         return EmberfrostUserPrefs(
+            defaultSimpleMode = prefs.getBoolean(KEY_DEFAULT_SIMPLE_MODE, true),
+            gridLinesEnabled = prefs.getBoolean(KEY_GRID_LINES, false),
+            horizonTickEnabled = prefs.getBoolean(KEY_HORIZON_TICK, true),
             leftHandedErgonomics = prefs.getBoolean(KEY_LEFT_HANDED, false),
             defaultCinemaHudPro = prefs.getBoolean(KEY_DEFAULT_HUD_PRO, false),
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
@@ -46,6 +52,9 @@ class EmberfrostPreferencesStore(context: Context) {
 
     fun save(state: EmberfrostUserPrefs) {
         prefs.edit()
+            .putBoolean(KEY_DEFAULT_SIMPLE_MODE, state.defaultSimpleMode)
+            .putBoolean(KEY_GRID_LINES, state.gridLinesEnabled)
+            .putBoolean(KEY_HORIZON_TICK, state.horizonTickEnabled)
             .putBoolean(KEY_LEFT_HANDED, state.leftHandedErgonomics)
             .putBoolean(KEY_DEFAULT_HUD_PRO, state.defaultCinemaHudPro)
             .putBoolean(KEY_HAPTICS, state.hapticsEnabled)
@@ -62,6 +71,9 @@ class EmberfrostPreferencesStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "emberfrost_user_prefs"
+        private const val KEY_DEFAULT_SIMPLE_MODE = "default_simple_mode"
+        private const val KEY_GRID_LINES = "grid_lines_enabled"
+        private const val KEY_HORIZON_TICK = "horizon_tick_enabled"
         private const val KEY_LEFT_HANDED = "left_handed"
         private const val KEY_DEFAULT_HUD_PRO = "default_hud_pro"
         private const val KEY_HAPTICS = "haptics"
