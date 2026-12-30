@@ -61,6 +61,11 @@ import com.sniperoftdm.emberfrost.video.VideoResolutionPreset
 
 /**
  * Cinema Video Viewfinder Tally, SMPTE Timecode, Stereo VU/PPM Audio Meters & Pause/Marker HUD.
+ * Strictly renders during active recording (RECORDING / PAUSED):
+ * - Top-left REC tally (red dot + SMPTE HH:MM:SS:FF)
+ * - Compact stereo VU/PPM meters + Pause/+Marker when HUD is not hidden
+ * - Storage countdown ONLY when free space < 20% or user toggles it
+ * - Swipe-down hides extra HUD while preserving REC tally + timecode
  */
 @Composable
 fun CinemaVideoOverlayHud(
@@ -75,32 +80,39 @@ fun CinemaVideoOverlayHud(
     desqueeze: AnamorphicDesqueeze,
     onPauseResume: () -> Unit,
     onAddMarker: () -> Unit,
+    storageFreeFraction: Float = 1.0f,
+    showStorageCountdownToggle: Boolean = false,
+    hudHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val hudDesc = ViewfinderStateReducer.buildCinemaHudDescriptor(
+        transportState = transportState,
+        storageFreeFraction = storageFreeFraction,
+        showStorageCountdownToggle = showStorageCountdownToggle,
+        hudHidden = hudHidden
+    )
+    if (!hudDesc.isRecordingActive) return
+
     val isRec = transportState == VideoRecordTransportState.RECORDING
     val isPaused = transportState == VideoRecordTransportState.PAUSED
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Red Cinema Tally Border while actively recording
-        if (isRec || isPaused) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(
-                        width = 3.dp,
-                        color = if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn,
-                        shape = RoundedCornerShape(18.dp)
-                    )
-            )
-        }
+        // Red/Amber Cinema Tally Border while actively recording or paused
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(
+                    width = 3.dp,
+                    color = if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn,
+                    shape = RoundedCornerShape(18.dp)
+                )
+        )
 
-        // Top Cinema Status Strip: REC Tally + SMPTE Timecode + Codec/FPS + Remaining Time + HDR Preview Badge
+        // Top-Left REC Tally + SMPTE Timecode (always kept visible even when extra HUD is swiped away)
         Column(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .align(Alignment.TopStart)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
@@ -109,11 +121,7 @@ fun CinemaVideoOverlayHud(
                     .background(Color(0xCC06080D))
                     .border(
                         1.dp,
-                        when {
-                            isRec -> EmberfrostColors.CrimsonClip
-                            isPaused -> EmberfrostColors.AmberWarn
-                            else -> EmberfrostColors.HairlineBorder
-                        },
+                        if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn,
                         RoundedCornerShape(10.dp)
                     )
                     .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -124,96 +132,101 @@ fun CinemaVideoOverlayHud(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(
-                            when {
-                                isRec -> EmberfrostColors.CrimsonClip
-                                isPaused -> EmberfrostColors.AmberWarn
-                                else -> EmberfrostColors.TextMuted
-                            }
-                        )
+                        .background(if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn)
                 )
                 Text(
-                    text = smpteTimecode,
-                    color = if (isRec) Color.White else EmberfrostColors.TextPrimary,
-                    fontSize = 13.sp,
+                    text = if (isRec) "REC" else "PAUSED",
+                    color = if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "${recordingConfig.codec.label} · ${recordingConfig.resolution.label}${recordingConfig.fps}",
-                    color = EmberfrostColors.FrostCyan,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = formatRemainingTime(remainingStorageSec),
-                    color = if (remainingStorageSec < 120L) EmberfrostColors.AmberWarn else EmberfrostColors.EmeraldOk,
-                    fontSize = 10.sp,
+                    text = smpteTimecode,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
+                if (hudDesc.showStorageCountdown) {
+                    Text(
+                        text = formatRemainingTime(remainingStorageSec),
+                        color = if (remainingStorageSec < 120L || storageFreeFraction < 0.20f) {
+                            EmberfrostColors.AmberWarn
+                        } else EmberfrostColors.EmeraldOk,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
 
-            // Honest HDR->SDR Preview Badge, Desqueeze, VFR Warning & Hot-Plug Audio Notice
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                logPreviewProfile.badgeText?.let { badge ->
-                    VideoMiniBadge(badge, EmberfrostColors.AmberWarn)
+            if (!hudHidden) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VideoMiniBadge(
+                        "${recordingConfig.codec.label} · ${recordingConfig.resolution.label}${recordingConfig.fps}",
+                        EmberfrostColors.FrostCyan
+                    )
+                    logPreviewProfile.badgeText?.let { badge ->
+                        VideoMiniBadge(badge, EmberfrostColors.AmberWarn)
+                    }
+                    if (desqueeze != AnamorphicDesqueeze.OFF) {
+                        VideoMiniBadge("DESQ ${desqueeze.label}", EmberfrostColors.FrostCyan)
+                    }
+                    if (vfrWarning) {
+                        VideoMiniBadge("VFR JITTER", EmberfrostColors.CrimsonClip)
+                    }
+                    if (markerCount > 0) {
+                        VideoMiniBadge("M:$markerCount", EmberfrostColors.EmberPrimary)
+                    }
                 }
-                if (desqueeze != AnamorphicDesqueeze.OFF) {
-                    VideoMiniBadge("DESQ ${desqueeze.label}", EmberfrostColors.FrostCyan)
+                audioTelemetry.hotPlugFallbackMessage?.let { notice ->
+                    VideoMiniBadge(notice, EmberfrostColors.AmberWarn)
                 }
-                if (vfrWarning) {
-                    VideoMiniBadge("VFR JITTER", EmberfrostColors.CrimsonClip)
-                }
-                if (markerCount > 0) {
-                    VideoMiniBadge("M:$markerCount", EmberfrostColors.EmberPrimary)
-                }
-            }
-            audioTelemetry.hotPlugFallbackMessage?.let { notice ->
-                VideoMiniBadge(notice, EmberfrostColors.AmberWarn)
             }
         }
 
-        // Bottom-Left Stereo VU/PPM Audio Level Meter + Live Pause / +Marker controls
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (isRec || isPaused) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = if (isPaused) "RESUME" else "PAUSE",
-                        color = Color.Black,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(EmberfrostColors.AmberWarn)
-                            .clickable(onClick = onPauseResume)
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                    Text(
-                        text = "+ MARKER",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(EmberfrostColors.EmberPrimary)
-                            .clickable(onClick = onAddMarker)
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+        // Bottom-Left Stereo VU/PPM Audio Level Meter + Live Pause / +Marker controls (hidden when HUD swiped away)
+        if (hudDesc.showVuMeters) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (hudDesc.showPauseAndMarker) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isPaused) "RESUME" else "PAUSE",
+                            color = Color.Black,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(EmberfrostColors.AmberWarn)
+                                .clickable(onClick = onPauseResume)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                        Text(
+                            text = "+ MARKER",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(EmberfrostColors.EmberPrimary)
+                                .clickable(onClick = onAddMarker)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
-            }
 
-            StereoAudioVuPpmMeterCard(telemetry = audioTelemetry)
+                StereoAudioVuPpmMeterCard(telemetry = audioTelemetry)
+            }
         }
     }
 }
