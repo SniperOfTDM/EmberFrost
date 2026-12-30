@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import com.sniperoftdm.emberfrost.ml.HardwareTierDetector
 import com.sniperoftdm.emberfrost.storage.darkroom.DefaultHandlersProvider
 import com.sniperoftdm.emberfrost.storage.darkroom.TiledDarkroomStageHandlers
+import com.sniperoftdm.emberfrost.storage.editor.CustomLutStore
+import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.vault.OfflineVaultIndexer
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
@@ -84,8 +86,15 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        // Wire concrete tiled GLES 3.2 render handlers into :darkroom
-        DefaultHandlersProvider.handlers = TiledDarkroomStageHandlers(applicationContext)
+        // Wire concrete tiled GLES 3.2 render handlers + preset/custom LUT resolver into :darkroom
+        DefaultHandlersProvider.handlers = TiledDarkroomStageHandlers(
+            context = applicationContext,
+            lutLoader = { lutId ->
+                CustomLutStore.getFromMemory(lutId) ?: runCatching {
+                    QuickLookLutFactory.PREVIEW_LUT_SIZE to QuickLookLutFactory.buildRgba16fForPreset(lutId)
+                }.getOrNull()
+            }
+        )
 
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CAMERA
