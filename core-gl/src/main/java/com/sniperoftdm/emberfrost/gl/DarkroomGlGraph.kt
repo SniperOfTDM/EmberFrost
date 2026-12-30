@@ -48,6 +48,22 @@ data class DarkroomRenderConfig(
     val tileSize: Int = TiledGlExecutor.DEFAULT_TILE_SIZE
 ) {
     /**
+     * Returns true when any heavy spatial GPU pass (dehaze, glare, material anti-slop,
+     * virtual glass bokeh, 3D relight, or halation) is non-default.
+     */
+    fun hasHeavySpatialPasses(): Boolean {
+        val n4Active = dehazeGlare.dehazeBeta > 1e-4f || dehazeGlare.softwareGlareSuppression > 1e-4f
+        val m4Active = materialDsp.structureMicroContrast > 1e-4f ||
+            materialDsp.grainStrength > 1e-5f ||
+            materialDsp.skinTextureKeep < 0.949f
+        val m3GlassActive = virtualGlass.maxBokehRadiusPx > 0.35f ||
+            virtualGlass.keyIntensity > 1e-4f ||
+            virtualGlass.rimIntensity > 1e-4f
+        val m3HalActive = virtualGlass.halationStrength > 1e-4f
+        return n4Active || m4Active || m3GlassActive || m3HalActive
+    }
+
+    /**
      * Pure JVM-testable inspection of every stage in the linear-to-AgX pipeline, powering the
      * Darkroom Visual Node-Graph UI and ensuring zero redundant GPU passes are dispatched.
      */
@@ -118,6 +134,29 @@ data class DarkroomRenderConfig(
                 tileCount256 = if (m2LutActive) tiles else 0
             )
         )
+    }
+
+    companion object {
+        const val DEFAULT_PREVIEW_MAX_EDGE_PX = 1024
+
+        /**
+         * Computes aspect-preserving preview dimensions bounded by [maxLongEdgePx] (default 1024px)
+         * for fast tiled DarkroomGlGraph interactive preview rendering.
+         */
+        fun computePreviewDimensions(
+            srcWidth: Int,
+            srcHeight: Int,
+            maxLongEdgePx: Int = DEFAULT_PREVIEW_MAX_EDGE_PX
+        ): Pair<Int, Int> {
+            val w = srcWidth.coerceAtLeast(1)
+            val h = srcHeight.coerceAtLeast(1)
+            val maxEdge = maxOf(w, h)
+            if (maxEdge <= maxLongEdgePx) return w to h
+            val scale = maxLongEdgePx.toFloat() / maxEdge.toFloat()
+            val outW = (w * scale).toInt().coerceAtLeast(1)
+            val outH = (h * scale).toInt().coerceAtLeast(1)
+            return outW to outH
+        }
     }
 }
 
