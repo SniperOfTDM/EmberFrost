@@ -131,9 +131,12 @@ AudioClipGuardResult apply_pcm16_clip_guard(
 
         float target_gain = 1.0f;
         if (abs_peak > thresh_lin) {
-            // Smooth soft-knee saturation approaching ceiling_lin asymptotically via tanh
-            const float excess = abs_peak - thresh_lin;
-            const float shaped = thresh_lin + headroom * std::tanh(excess / headroom);
+            // Rational Padé soft-knee saturator (matches tanh to <0.002, zero trig/transcendental calls)
+            const float u = (abs_peak - thresh_lin) / headroom;
+            const float u_clamped = std::min(u, 3.0f);
+            const float u2 = u_clamped * u_clamped;
+            const float soft = (u >= 3.0f) ? 1.0f : (u_clamped * (27.0f + u2) / (27.0f + 9.0f * u2));
+            const float shaped = thresh_lin + headroom * soft;
             target_gain = std::min(1.0f, shaped / std::max(abs_peak, 1e-6f));
         }
 

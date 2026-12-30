@@ -49,6 +49,7 @@ if(EMBERFROST_BUILD_ANDROID OR ANDROID)
         src/main/cpp/jni/emberfrost_jni.cpp
     )
     target_link_libraries(emberfrost_native PRIVATE emberfrost_core log android)
+    target_link_options(emberfrost_native PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,relro" "-Wl,-z,now")
     target_compile_features(emberfrost_native PRIVATE cxx_std_20)
 endif()
 
