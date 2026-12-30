@@ -61,14 +61,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sniperoftdm.emberfrost.gl.DarkroomRenderConfig
+import com.sniperoftdm.emberfrost.storage.darkroom.DarkroomRenderEngine
+import com.sniperoftdm.emberfrost.storage.editor.CustomLutStore
+import com.sniperoftdm.emberfrost.storage.editor.EditRecipe
 import com.sniperoftdm.emberfrost.storage.editor.ScenePacketRecipeStore
 import com.sniperoftdm.emberfrost.storage.export.ExportedJpegVerificationReport
 import com.sniperoftdm.emberfrost.storage.export.HybridPhotoExporter
 import com.sniperoftdm.emberfrost.storage.integrity.AndroidKeystoreIntegrityKeyProvider
 import com.sniperoftdm.emberfrost.storage.integrity.CaptureIntegrityProofService
 import com.sniperoftdm.emberfrost.storage.integrity.TrustLevel
+import com.sniperoftdm.emberfrost.storage.packet.ScenePacketPaths
 import com.sniperoftdm.emberfrost.storage.vault.SmartBookmarkCategory
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
+import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
 import com.sniperoftdm.emberfrost.ui.components.SplitCurtainHandleOverlay
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
@@ -103,9 +109,51 @@ fun VaultPhotoDetailScreen(
         entry.packetDirPath?.let { ScenePacketRecipeStore.loadOrDefault(File(it)) }
     }
 
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = entry.uriOrPath) {
-        value = withContext(Dispatchers.IO) { loadFullBitmap(context, entry.uriOrPath) }
+    val packetDir = remember(entry.packetDirPath) { entry.packetDirPath?.let { File(it) } }
+    val hasRenderedExport = remember(packetDir) {
+        packetDir != null && ScenePacketPaths.renderedExportJpgFile(packetDir).exists()
     }
+
+    val originalBitmap by produceState<Bitmap?>(initialValue = null, key1 = entry.uriOrPath, key2 = packetDir) {
+        value = withContext(Dispatchers.IO) {
+            val orig = packetDir?.let { ScenePacketPaths.sourceOriginalJpgFile(it) }?.takeIf { it.exists() }
+            if (orig != null) BitmapFactory.decodeFile(orig.absolutePath)
+            else loadFullBitmap(context, entry.uriOrPath)
+        }
+    }
+
+    // Real "After" image: load baked rendered export if present, else render recipe through DarkroomRenderEngine
+    val editedAfterBitmap by produceState<Bitmap?>(initialValue = null, key1 = originalBitmap, key2 = recipe) {
+        value = withContext(Dispatchers.Default) {
+            val renderedFile = packetDir?.let { ScenePacketPaths.renderedExportJpgFile(it) }?.takeIf { it.exists() }
+            if (renderedFile != null) {
+                BitmapFactory.decodeFile(renderedFile.absolutePath)
+            } else {
+                val src = originalBitmap
+                val r = recipe
+                if (src != null && r != null && r.isModifiedFromDefault()) {
+                    runCatching {
+                        DarkroomRenderEngine(
+                            context = context.applicationContext,
+                            customLutResolver = { dir, lutId ->
+                                CustomLutStore.loadFromPacketOrMemory(dir, lutId) ?: runCatching {
+                                    QuickLookLutFactory.PREVIEW_LUT_SIZE to QuickLookLutFactory.buildRgba16fForPreset(lutId)
+                                }.getOrNull()
+                            }
+                        ).renderBitmap(
+                            sourceBitmap = src,
+                            recipe = r,
+                            packetDir = packetDir,
+                            maxLongEdgePx = DarkroomRenderConfig.DEFAULT_PREVIEW_MAX_EDGE_PX,
+                            preferLinearEfhdr = false
+                        ).bitmap
+                    }.getOrNull()
+                } else src
+            }
+        }
+    }
+
+    val bitmap = originalBitmap
 
     val verificationReport by produceState<ExportedJpegVerificationReport?>(initialValue = null, key1 = entry.uriOrPath) {
         value = withContext(Dispatchers.IO) {
@@ -117,25 +165,6 @@ fun VaultPhotoDetailScreen(
                 }.getOrNull()
             } else null
         }
-    }
-
-    val gradedFilter = remember(recipe) {
-        val sat = if (recipe?.lutAssetId != null) 1.18f else 1.08f
-        val contrast = recipe?.agxContrast ?: 1.05f
-        val matrix = ColorMatrix().apply { setToSaturation(sat) }
-        val scale = contrast.coerceIn(0.75f, 1.35f)
-        val translate = (-0.5f * scale + 0.5f) * 255f
-        matrix.timesAssign(
-            ColorMatrix(
-                floatArrayOf(
-                    scale, 0f, 0f, 0f, translate,
-                    0f, scale, 0f, 0f, translate,
-                    0f, 0f, scale, 0f, translate,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-        )
-        ColorFilter.colorMatrix(matrix)
     }
 
     val isFav = SmartBookmarkCategory.FAVORITE in entry.bookmarks
@@ -225,18 +254,18 @@ fun VaultPhotoDetailScreen(
                 )
 
             if (bitmap != null) {
-                // Base "After / Graded" full frame
+                // Base "After" = real baked export or rendered EditRecipe (no hardcoded saturation ColorMatrix)
+                val afterBmp = editedAfterBitmap ?: bitmap
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(),
+                    bitmap = afterBmp.asImageBitmap(),
                     contentDescription = entry.displayName,
                     contentScale = ContentScale.Fit,
-                    colorFilter = gradedFilter,
                     modifier = previewModifier
                 )
-                // Left-clipped "Before / Linear Original" frame when split curtain active
+                // Left-clipped "Before" = untouched original source frame
                 if (compareEnabled) {
                     Image(
-                        bitmap = bitmap!!.asImageBitmap(),
+                        bitmap = bitmap.asImageBitmap(),
                         contentDescription = "Original",
                         contentScale = ContentScale.Fit,
                         modifier = previewModifier.drawWithContent {
@@ -245,6 +274,19 @@ fun VaultPhotoDetailScreen(
                             }
                         }
                     )
+                }
+                if (hasRenderedExport) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(EmberfrostColors.EmeraldOk.copy(alpha = 0.22f))
+                            .border(1.dp, EmberfrostColors.EmeraldOk, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text("RENDERED", color = EmberfrostColors.EmeraldOk, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
                 }
             } else {
                 // OKLab dominant palette studio preview card when viewing raw-only/synthetic packet
