@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,6 +79,7 @@ fun MeteringModeSegmentedControl(
 /**
  * Cinema Shutter-Angle selector strip with 50/60 Hz mains flicker indicator and gyro blur alert.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShutterAngleSelectorBar(
     activeAngleDeg: Float?,
@@ -119,9 +122,10 @@ fun ShutterAngleSelectorBar(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val isOff = activeAngleDeg == null
             Text(
@@ -394,6 +398,7 @@ fun WbTintAndEyedropperBar(
 /**
  * Custom aspect-ratio preset bar + Bracket Metadata Inspector + Long-Exposure / Dark-Frame status strip.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AspectRatioAndBracketStrip(
     selectedAspect: AspectRatioPreset,
@@ -404,10 +409,10 @@ fun AspectRatioAndBracketStrip(
     onToggleLightTrailMode: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             AspectRatioPreset.entries.forEach { ar ->
                 val active = ar == selectedAspect

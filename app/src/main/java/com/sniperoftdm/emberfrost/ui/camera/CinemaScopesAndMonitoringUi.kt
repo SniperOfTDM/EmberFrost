@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -264,6 +266,7 @@ fun FocusQualityBarGraph(
 /**
  * Combined 5-color Focus Peaking Trigger Sheet + Exposure Peaking + Editable False-Color Palette Sheet.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MonitoringStudioSheet(
     monitorState: PreviewMonitorState,
@@ -295,8 +298,12 @@ fun MonitoringStudioSheet(
             )
         }
 
-        // 5-Color Focus Peaking + Trigger Mode + Intensity
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 5-Color Focus Peaking + Trigger Mode + Intensity (FlowRow prevents horizontal clipping)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Text("PEAKING", color = EmberfrostColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             FocusPeakingColor.entries.forEach { col ->
                 val selected = monitorState.focusPeakingColor == col
@@ -309,7 +316,6 @@ fun MonitoringStudioSheet(
                         .clickable { onUpdateState(monitorState.copy(focusPeakingEnabled = true, focusPeakingColor = col)) }
                 )
             }
-            Spacer(modifier = Modifier.weight(1f))
             FocusPeakingTriggerMode.entries.forEach { trig ->
                 val active = monitorState.focusPeakingTriggerMode == trig
                 Text(
@@ -368,9 +374,10 @@ fun MonitoringStudioSheet(
 
         // Editable 11-Zone False-Color IRE Palette Selector + Zone Swatch Strip
         Text("False-Color IRE Palette (${monitorState.falseColorPalette.name})", color = EmberfrostColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FalseColorPalette.BUILT_IN_PRESETS.forEach { preset ->
                 val active = monitorState.falseColorPalette.id == preset.id
