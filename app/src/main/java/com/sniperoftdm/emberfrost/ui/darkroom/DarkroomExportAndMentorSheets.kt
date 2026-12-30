@@ -48,16 +48,22 @@ import com.sniperoftdm.emberfrost.ml.mentor.DepthLayersTelemetry
 import com.sniperoftdm.emberfrost.ml.mentor.LiteRtLmGemmaMentor
 import com.sniperoftdm.emberfrost.ml.mentor.MentorStreamEvent
 import com.sniperoftdm.emberfrost.ml.mentor.MentorTelemetryPayload
+import com.sniperoftdm.emberfrost.storage.darkroom.DarkroomForegroundService
+import com.sniperoftdm.emberfrost.storage.darkroom.DarkroomRenderEngine
+import com.sniperoftdm.emberfrost.storage.editor.CustomLutStore
 import com.sniperoftdm.emberfrost.storage.editor.EditRecipe
+import com.sniperoftdm.emberfrost.storage.editor.ScenePacketRecipeStore
 import com.sniperoftdm.emberfrost.storage.export.AndroidMediaStorePublisher
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.export.HybridExportOptions
 import com.sniperoftdm.emberfrost.storage.export.HybridPhotoExporter
+import com.sniperoftdm.emberfrost.storage.export.UltraHdrExportSupport
 import com.sniperoftdm.emberfrost.storage.integrity.AndroidKeystoreIntegrityKeyProvider
 import com.sniperoftdm.emberfrost.storage.integrity.CaptureIntegrityProofService
 import com.sniperoftdm.emberfrost.storage.integrity.CaptureMetadataForProof
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketPaths
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
+import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -183,8 +189,38 @@ fun DarkroomHybridExportPanel(
             Switch(checked = embedC2pa, onCheckedChange = { embedC2pa = it })
         }
 
+        var copyOriginalOnly by remember { mutableStateOf(false) }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Copy original (untouched)", color = EmberfrostColors.TextPrimary, fontSize = 12.sp)
+                Text("Skip Darkroom GPU render and export original source JPEG", color = EmberfrostColors.TextMuted, fontSize = 10.sp)
+            }
+            Switch(checked = copyOriginalOnly, onCheckedChange = { copyOriginalOnly = it })
+        }
+
         statusText?.let {
-            Text(it, color = EmberfrostColors.EmeraldOk, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!copyOriginalOnly && it.startsWith("Exported")) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(EmberfrostColors.EmeraldOk.copy(alpha = 0.22f))
+                            .border(1.dp, EmberfrostColors.EmeraldOk, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("RENDERED", color = EmberfrostColors.EmeraldOk, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                Text(it, color = EmberfrostColors.EmeraldOk, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            }
         }
 
         Button(
@@ -197,7 +233,42 @@ fun DarkroomHybridExportPanel(
                             val packetDir = entry.packetDirPath?.let { File(it) }
                                 ?: File(context.filesDir, "exports/${entry.id}").also { it.mkdirs() }
 
-                            val jpegBytes = loadOrEncodeJpeg(context, entry.uriOrPath, jpegQuality)
+                            ScenePacketRecipeStore.saveAtomic(packetDir, recipe)
+
+                            val bakedResult: Pair<ByteArray, Boolean> = if (copyOriginalOnly) {
+                                loadOrEncodeJpeg(context, entry.uriOrPath, jpegQuality) to false
+                            } else {
+                                // Enqueue background :darkroom service for queued ScenePackets & run tiled GLES full-res bake
+                                if (entry.packetDirPath != null) {
+                                    DarkroomForegroundService.enqueue(context.applicationContext, entry.id.removePrefix("packet_"))
+                                }
+                                val srcBmp = loadBitmapForExport(context, entry.uriOrPath, packetDir)
+                                if (srcBmp != null) {
+                                    val engine = DarkroomRenderEngine(
+                                        context = context.applicationContext,
+                                        customLutResolver = { dir, lutId ->
+                                            CustomLutStore.loadFromPacketOrMemory(dir, lutId) ?: runCatching {
+                                                QuickLookLutFactory.PREVIEW_LUT_SIZE to QuickLookLutFactory.buildRgba16fForPreset(lutId)
+                                            }.getOrNull()
+                                        }
+                                    )
+                                    val rendered = engine.renderBitmap(
+                                        sourceBitmap = srcBmp,
+                                        recipe = recipe,
+                                        packetDir = packetDir,
+                                        maxLongEdgePx = null,
+                                        preferLinearEfhdr = true
+                                    )
+                                    srcBmp.recycle()
+                                    val bytes = engine.encodeBitmapToJpeg(rendered.bitmap, jpegQuality)
+                                    rendered.bitmap.recycle()
+                                    bytes to true
+                                } else {
+                                    loadOrEncodeJpeg(context, entry.uriOrPath, jpegQuality) to false
+                                }
+                            }
+                            val jpegBytes = bakedResult.first
+                            val wasRendered = bakedResult.second
                             val existingDng = ScenePacketPaths.exportDngFile(packetDir)
                                 .takeIf { it.exists() }?.readBytes()
                             val effectiveFormat = if (existingDng == null && selectedFormat != ExportFormat.JPEG_C2PA) {
@@ -220,7 +291,8 @@ fun DarkroomHybridExportPanel(
                                     format = effectiveFormat,
                                     jpegQuality = jpegQuality,
                                     embedIntegrityProof = embedC2pa && proofService != null,
-                                    publishToSystemGallery = publishToGallery
+                                    publishToSystemGallery = publishToGallery,
+                                    renderedThroughDarkroomGraph = wasRendered
                                 ),
                                 jpegBytes = jpegBytes,
                                 rawDngBytes = existingDng,
@@ -236,12 +308,13 @@ fun DarkroomHybridExportPanel(
                                 captureModeTag = entry.captureModeTag ?: "EDIT"
                             )
                             val parts = buildList {
+                                if (result.wasGraphRendered) add("RENDERED")
                                 if (result.localJpegFile != null) add("JPEG${if (result.signedProof != null) "+C2PA" else ""}")
                                 if (result.localDngFile != null) add("DNG")
                                 if (result.galleryJpegEntry != null || result.galleryDngEntry != null) add("Published to DCIM/EmberFrost")
                             }
                             if (existingDng == null && selectedFormat != ExportFormat.JPEG_C2PA) {
-                                "Exported ${parts.joinToString(" · ")} (no raw DNG staged for this source)"
+                                "Exported ${parts.joinToString(" · ")} (no raw DNG staged · ${UltraHdrExportSupport.statusDescription()})"
                             } else {
                                 "Exported ${parts.joinToString(" · ")}"
                             }
@@ -258,7 +331,7 @@ fun DarkroomHybridExportPanel(
             if (isExporting) {
                 CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.height(18.dp).width(18.dp))
             } else {
-                Text("Export Now", color = Color.Black, fontWeight = FontWeight.Bold)
+                Text(if (copyOriginalOnly) "Copy Original Now" else "Render & Export Now", color = Color.Black, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -432,6 +505,21 @@ fun DarkroomMentorCritiquePanel(
             }
         }
     }
+}
+
+private fun loadBitmapForExport(context: android.content.Context, uriOrPath: String, packetDir: File): Bitmap? {
+    val origFile = ScenePacketPaths.sourceOriginalJpgFile(packetDir)
+    if (origFile.exists()) {
+        runCatching { BitmapFactory.decodeFile(origFile.absolutePath) }.getOrNull()?.let { return it }
+    }
+    return runCatching {
+        if (uriOrPath.startsWith("content://")) {
+            context.contentResolver.openInputStream(Uri.parse(uriOrPath))?.use { BitmapFactory.decodeStream(it) }
+        } else {
+            val f = File(uriOrPath)
+            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+        }
+    }.getOrNull()
 }
 
 private fun loadOrEncodeJpeg(context: android.content.Context, uriOrPath: String, quality: Int): ByteArray {
