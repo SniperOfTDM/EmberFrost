@@ -3,6 +3,7 @@ package com.sniperoftdm.emberfrost.ui.camera
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.camera2.CameraCharacteristics
+import android.os.StatFs
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
@@ -10,8 +11,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,19 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Cameraswitch
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -65,37 +52,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.sniperoftdm.emberfrost.camera.AfRackFocusController
 import com.sniperoftdm.emberfrost.camera.AfRackFocusPreset
 import com.sniperoftdm.emberfrost.camera.EmberfrostCameraController
-import com.sniperoftdm.emberfrost.camera.EmberfrostCaptureMode
 import com.sniperoftdm.emberfrost.camera.ExposurePriorityMode
 import com.sniperoftdm.emberfrost.camera.LightTrailCompositeMode
+import com.sniperoftdm.emberfrost.camera.LiveTelemetryState
 import com.sniperoftdm.emberfrost.camera.MainsFrequencyHz
+import com.sniperoftdm.emberfrost.camera.ManualCameraControlState
 import com.sniperoftdm.emberfrost.camera.RackFocusEasing
 import com.sniperoftdm.emberfrost.camera.SelfTimerMode
 import com.sniperoftdm.emberfrost.camera.ShutterAngleEvaluation
 import com.sniperoftdm.emberfrost.field.ArSkyProjector
 import com.sniperoftdm.emberfrost.field.NoaaSolarCalculator
-import com.sniperoftdm.emberfrost.gl.AnamorphicDesqueeze
-import com.sniperoftdm.emberfrost.gl.CinemaScopeAnalyzer
-import com.sniperoftdm.emberfrost.gl.FocusPeakingColor
-import com.sniperoftdm.emberfrost.gl.LogPreviewProfile
-import com.sniperoftdm.emberfrost.gl.MonitorLutMode
 import com.sniperoftdm.emberfrost.gl.PreviewLutRenderer
 import com.sniperoftdm.emberfrost.gl.PreviewMonitorState
 import com.sniperoftdm.emberfrost.gl.WaveformDisplayMode
@@ -106,10 +85,12 @@ import com.sniperoftdm.emberfrost.root.ReadOnlyTelemetryCollector
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaGuard
-import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipMarkerSidecar
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipSidecarRecord
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
+import com.sniperoftdm.emberfrost.ui.astro.OfflineDeviceLocationHelper
+import com.sniperoftdm.emberfrost.ui.components.TactileSteppedRulerDial
+import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import com.sniperoftdm.emberfrost.video.AudioCaptureConfig
 import com.sniperoftdm.emberfrost.video.BitrateCalculator
 import com.sniperoftdm.emberfrost.video.EmberfrostVideoRecorder
@@ -118,28 +99,13 @@ import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
 import com.sniperoftdm.emberfrost.video.VideoHdrMode
 import com.sniperoftdm.emberfrost.video.VideoPauseResumeController
 import com.sniperoftdm.emberfrost.video.VideoRecordTransportState
-import com.sniperoftdm.emberfrost.video.VideoRecordingConfig
-import com.sniperoftdm.emberfrost.ui.astro.OfflineDeviceLocationHelper
-import com.sniperoftdm.emberfrost.ui.components.FalseColorIreLegendBar
-import com.sniperoftdm.emberfrost.ui.components.LiveHistogramCanvas
-import com.sniperoftdm.emberfrost.ui.components.TactileSteppedRulerDial
-import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
-import java.util.Locale
 import kotlin.math.abs
-
-private enum class ActiveManualDial(val label: String) {
-    ISO("ISO"),
-    SHUTTER("SHUTTER"),
-    EV("EV"),
-    FOCUS("MF"),
-    WB("WB")
-}
 
 private val ISO_STEPS = listOf(50, 100, 160, 200, 320, 400, 640, 800, 1250, 1600, 3200, 6400)
 private val SHUTTER_STEPS_NS = listOf(
@@ -166,11 +132,14 @@ private val QUICK_LOOKS = listOf(
 )
 
 /**
- * Clean 3-Band Edge-to-Edge Hybrid Flagship Viewfinder (Q5-C):
- *   - Top Studio Bar strictly clear of status bar / punch-hole (statusBarsPadding)
- *   - Center Undistorted Rounded-Corner Viewfinder Viewport (zero vertical stretch + non-overlapping zoom rail)
- *   - Bottom Control Deck strictly clear of system gesture bar (navigationBarsPadding)
- *   - End-to-end real JPEG + 16-bit DNG + C2PA APP11 capture wired into ScenePacketStore & MediaStore
+ * Simplified Progressive-Disclosure Viewfinder (`v2.1.0-simple-ui`):
+ * - Simple Mode default on first launch: 3 top items, 3 thumb pills (or 1 Video summary chip),
+ *   hardware lens strip, 3 mode families (`Photo · Video · Studio`), Gallery | Shutter | Flip.
+ * - Studio Mode: tap-to-adjust telemetry strip, dynamic active-override chips + Reset all,
+ *   collapsible 3-tab HUD bottom drawer (Monitor / Format / Diagnostics), 4 summary video chips
+ *   with grouped sheets, swipe-down HUD collapse (1st swipe hides HUD, 2nd returns to Simple).
+ * - Cinema Mode: REC tally, SMPTE timecode, VU/PPM meters only during active recording,
+ *   low-storage (<20%) countdown guard, zero capability lies (sensor ∩ codec intersection).
  */
 @Composable
 fun EmberfrostViewfinderScreen(
@@ -182,9 +151,13 @@ fun EmberfrostViewfinderScreen(
     embedC2paIntegrityProof: Boolean,
     leftHandedErgonomics: Boolean,
     defaultCinemaHudPro: Boolean,
+    defaultSimpleMode: Boolean = true,
+    gridLinesEnabled: Boolean = false,
+    horizonTickEnabled: Boolean = true,
     hapticsEnabled: Boolean,
     showTelemetryStripR7: Boolean,
     vaultCount: Int,
+    onUpdateExportFormat: (ExportFormat) -> Unit = {},
     onRequestCameraPermission: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenAstroCompass: () -> Unit,
@@ -193,6 +166,7 @@ fun EmberfrostViewfinderScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
     if (tierReport.tier == HardwareTier.UNSUPPORTED) {
@@ -208,14 +182,21 @@ fun EmberfrostViewfinderScreen(
     val previewRenderer = remember { PreviewLutRenderer(context) }
     val telemetry by cameraController.telemetry.collectAsState()
 
-    var hudDensity by remember(defaultCinemaHudPro) {
+    var uiState by remember(defaultSimpleMode, gridLinesEnabled, horizonTickEnabled, defaultCinemaHudPro) {
         mutableStateOf(
-            if (defaultCinemaHudPro) ViewfinderHudDensity.CINEMA_HUD_PRO
-            else ViewfinderHudDensity.MIRRORLESS_PRECISION
+            ViewfinderStateReducer.initialFirstLaunchState().copy(
+                experienceMode = if (defaultSimpleMode) ViewfinderExperienceMode.SIMPLE else ViewfinderExperienceMode.STUDIO,
+                activeFamily = if (defaultSimpleMode) CaptureModeFamily.PHOTO else CaptureModeFamily.STUDIO,
+                studioDrawerOpen = !defaultSimpleMode && defaultCinemaHudPro,
+                gridEnabled = gridLinesEnabled,
+                horizonTickEnabled = horizonTickEnabled
+            )
         )
     }
-    var guideMode by remember { mutableStateOf(FramingGuideMode.RULE_OF_THIRDS) }
-    var activeDial by remember { mutableStateOf<ActiveManualDial?>(null) }
+
+    var guideMode by remember(gridLinesEnabled) {
+        mutableStateOf(if (gridLinesEnabled) FramingGuideMode.RULE_OF_THIRDS else FramingGuideMode.NONE)
+    }
     var showLookStrip by remember { mutableStateOf(false) }
     var selectedLook by remember { mutableStateOf(QUICK_LOOKS.first()) }
     var selfTimer by remember { mutableStateOf(SelfTimerMode.OFF) }
@@ -239,9 +220,7 @@ fun EmberfrostViewfinderScreen(
     var lightTrailMode by remember { mutableStateOf<LightTrailCompositeMode?>(null) }
 
     // Cinema Video Recording State (100% offline Camera2 -> MediaCodec + Pro Audio + ISOBMFF tmcd)
-    var isVideoMode by remember { mutableStateOf(false) }
-    var showVideoDeck by remember { mutableStateOf(false) }
-    var videoConfig by remember { mutableStateOf(VideoRecordingConfig()) }
+    var videoConfig by remember { mutableStateOf(ViewfinderFriendlyLabels.defaultSimpleVideoConfig()) }
     var audioConfig by remember { mutableStateOf(AudioCaptureConfig()) }
     var videoTransportState by remember { mutableStateOf(VideoRecordTransportState.IDLE) }
     var liveSmpteTimecode by remember { mutableStateOf("00:00:00:00") }
@@ -253,6 +232,7 @@ fun EmberfrostViewfinderScreen(
     val videoVaultStore = remember(context) { VideoClipVaultStore(File(context.filesDir, "video_vault")) }
     var pauseResumeController by remember { mutableStateOf(VideoPauseResumeController()) }
     val probedVideoCodecs = remember { runCatching { VideoCapabilitiesProber.probeHardwareCodecs() }.getOrDefault(emptyList()) }
+
     val effectiveVideoCapabilities = remember(telemetry.activeLens?.cameraId, videoConfig.codec, probedVideoCodecs) {
         val sensorStreams = telemetry.activeLens?.capabilities?.videoOutputCapabilities
             ?: telemetry.capability?.videoOutputCapabilities
@@ -267,6 +247,11 @@ fun EmberfrostViewfinderScreen(
             videoConfig = clamped.config
             clamped.friendlyNotice?.let { savedToastMessage = it }
         }
+    }
+
+    // Keep camera controller capture mode synced with active family & sub-mode
+    LaunchedEffect(uiState.activeCaptureMode) {
+        cameraController.setCaptureMode(uiState.activeCaptureMode)
     }
 
     LaunchedEffect(videoTransportState, videoConfig.fps, videoConfig.dropFrameTimecode) {
@@ -305,7 +290,6 @@ fun EmberfrostViewfinderScreen(
         }
     }
 
-    // Wire zero-stretch camera preview dimensions & end-to-end capture saver!
     DisposableEffect(cameraController, previewRenderer, defaultExportFormat, publishExportsToGallery, embedC2paIntegrityProof, selectedLook) {
         cameraController.onPreviewSizeSelected = { w, h, orient ->
             previewRenderer.setCameraPreviewDimensions(w, h, orient)
@@ -346,22 +330,26 @@ fun EmberfrostViewfinderScreen(
     }
 
     val quotaGuard = remember { StorageQuotaGuard() }
-    val quotaDecision = remember(telemetry.statusMessage) {
+    val quotaDecision = remember(telemetry.statusMessage, uiState.studioDrawerOpen) {
         quotaGuard.evaluateForRoot(File(context.filesDir, "scenes"), 4000, 3000, 8)
     }
+    val storageFreeFraction = remember(quotaDecision.availableSpaceBytes) {
+        runCatching {
+            val sf = StatFs(context.filesDir.absolutePath)
+            val total = sf.totalBytes.coerceAtLeast(1L).toFloat()
+            (sf.availableBytes.toFloat() / total).coerceIn(0f, 1f)
+        }.getOrDefault(0.5f)
+    }
 
-    // Real device offline GPS + local timezone for accurate solar readout!
     val deviceLoc = remember { OfflineDeviceLocationHelper.resolveOrFallback(context) }
     val solarSnapshot = remember(deviceLoc) {
         NoaaSolarCalculator.calculate(Instant.now(), deviceLoc.latitudeDeg, deviceLoc.longitudeDeg)
     }
 
-    // Sync GLES 3.2 preview monitor uniforms
     LaunchedEffect(monitorState) {
         previewRenderer.applyMonitorState(monitorState)
     }
 
-    // Upload real 17^3 OKLab preset LUT whenever user selects a Quick Look
     LaunchedEffect(selectedLook.id) {
         val lutShorts = withContext(Dispatchers.Default) {
             QuickLookLutFactory.buildRgba16fForPreset(selectedLook.id)
@@ -369,8 +357,9 @@ fun EmberfrostViewfinderScreen(
         previewRenderer.uploadLutRgba16f(lutShorts, QuickLookLutFactory.PREVIEW_LUT_SIZE)
     }
 
-    LaunchedEffect(hudDensity, showTelemetryStripR7) {
-        while (hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO && showTelemetryStripR7) {
+    // Sample hardware telemetry ONLY when Diagnostics tab is actively open in Studio drawer
+    LaunchedEffect(uiState.studioDrawerOpen, uiState.studioDrawerTab, showTelemetryStripR7) {
+        while (uiState.studioDrawerOpen && uiState.studioDrawerTab == StudioBottomDrawerTab.DIAGNOSTICS && showTelemetryStripR7) {
             hwTelemetry = ReadOnlyTelemetryCollector.sample(context)
             delay(2500L)
         }
@@ -417,6 +406,7 @@ fun EmberfrostViewfinderScreen(
                 }
                 videoTransportState = VideoRecordTransportState.IDLE
                 videoMarkerCount = 0
+                uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.NONE)
                 if (clipRes != null) {
                     videoVfrWarning = clipRes.vfrWarningDetected
                     withContext(Dispatchers.IO) {
@@ -448,19 +438,26 @@ fun EmberfrostViewfinderScreen(
                 }
             }
         } else {
+            val clamped = VideoCapabilitiesProber.clampConfig(videoConfig, effectiveVideoCapabilities)
+            if (clamped.wasClamped) {
+                videoConfig = clamped.config
+                clamped.friendlyNotice?.let { savedToastMessage = it }
+            }
+            val safeCfg = clamped.config
             val videoDir = File(context.filesDir, "videos").apply { mkdirs() }
             val stamp = System.currentTimeMillis()
-            val ext = videoConfig.container.extension
+            val ext = safeCfg.container.extension
             val masterFile = File(videoDir, "EF_VID_$stamp.$ext")
-            val proxyFile = if (videoConfig.enableProxy1080p) File(videoDir, "EF_VID_${stamp}_proxy.mp4") else null
-            pauseResumeController = VideoPauseResumeController(videoConfig.fps, videoConfig.dropFrameTimecode)
+            val proxyFile = if (safeCfg.enableProxy1080p) File(videoDir, "EF_VID_${stamp}_proxy.mp4") else null
+            pauseResumeController = VideoPauseResumeController(safeCfg.fps, safeCfg.dropFrameTimecode)
             videoMarkerCount = 0
             videoVfrWarning = false
+            uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.NONE, studioDrawerOpen = false)
 
             videoRecorder.startRecording(
                 masterOutputFile = masterFile,
                 proxyOutputFile = proxyFile,
-                config = videoConfig,
+                config = safeCfg,
                 probedCodecs = probedVideoCodecs,
                 onStarted = {
                     val startNs = System.nanoTime()
@@ -477,6 +474,20 @@ fun EmberfrostViewfinderScreen(
         }
     }
 
+    val isRecActive = videoTransportState == VideoRecordTransportState.RECORDING ||
+        videoTransportState == VideoRecordTransportState.PAUSED
+    val lensLabel = telemetry.activeLens?.zoomLabel ?: "1×"
+    val mc = telemetry.manualControl
+    val hasManualOverride = mc.manualIso != null ||
+        mc.manualExposureNs != null ||
+        mc.manualKelvin != null ||
+        mc.manualFocusDiopters != null ||
+        mc.infinityLockEnabled
+
+    val otherFacingLens = telemetry.availableLenses.firstOrNull {
+        it.lensFacing != telemetry.activeLens?.lensFacing
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -485,247 +496,54 @@ fun EmberfrostViewfinderScreen(
             .navigationBarsPadding()
     ) {
         // =========================================================================
-        // BAND 1: TOP PRECISION BAR (Strictly clear of status bar & camera cutout!)
+        // BAND 1: TOP BAR (Simple: strictly 3 items | Studio: Studio + HUD + Lens + Settings)
         // =========================================================================
         AnimatedVisibility(
-            visible = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER,
+            visible = !(uiState.isStudioMode && uiState.studioHudHidden),
             enter = fadeIn(),
             exit = fadeOut()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(EmberfrostColors.ObsidianBg)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TelemetryBadge(
-                            text = if (telemetry.manualControl.manualIso != null ||
-                                telemetry.manualControl.manualExposureNs != null ||
-                                telemetry.manualControl.manualKelvin != null ||
-                                telemetry.manualControl.manualFocusDiopters != null
-                            ) "MANUAL" else "AUTO",
-                            accent = EmberfrostColors.EmberPrimary
+            if (uiState.isSimpleMode) {
+                SimpleModeTopBar(
+                    hasManualOverride = hasManualOverride,
+                    lensLabel = lensLabel,
+                    onTapAutoPill = {
+                        uiState = ViewfinderStateReducer.toggleExperienceMode(uiState)
+                    },
+                    onTapLensPill = {
+                        uiState = uiState.copy(
+                            activeSheet = if (uiState.activeSheet == ViewfinderSheetTarget.LENS) ViewfinderSheetTarget.NONE
+                            else ViewfinderSheetTarget.LENS
                         )
-                        TelemetryBadge(
-                            text = telemetry.activeLens?.zoomLabel ?: "1×",
-                            accent = EmberfrostColors.FrostCyan
+                    },
+                    onOpenSettings = onOpenSettings
+                )
+            } else {
+                StudioModeTopBar(
+                    lensLabel = lensLabel,
+                    drawerOpen = uiState.studioDrawerOpen,
+                    onReturnToSimple = {
+                        uiState = ViewfinderStateReducer.toggleExperienceMode(uiState)
+                    },
+                    onToggleDrawer = {
+                        uiState = uiState.copy(
+                            studioDrawerOpen = !uiState.studioDrawerOpen,
+                            activeSheet = ViewfinderSheetTarget.NONE
                         )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { guideMode = guideMode.next() },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.GridOn,
-                                contentDescription = "Framing Guide",
-                                tint = if (guideMode == FramingGuideMode.NONE) EmberfrostColors.TextMuted else EmberfrostColors.TextPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val nextOrd = (selfTimer.ordinal + 1) % SelfTimerMode.entries.size
-                                selfTimer = SelfTimerMode.entries[nextOrd]
-                            },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.Timer,
-                                contentDescription = "Self Timer",
-                                tint = if (selfTimer == SelfTimerMode.OFF) EmberfrostColors.TextMuted else EmberfrostColors.EmberPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                Icons.Outlined.Settings,
-                                contentDescription = "Settings",
-                                tint = EmberfrostColors.TextSecondary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Live Exposure & Bracket Readout
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val shutterStr = formatShutterNs(telemetry.lastExposureNs)
-                    val evStr = "%+.1f EV".format(telemetry.manualControl.evCompensationSteps / 3.0)
-                    Text(
-                        text = "ISO ${telemetry.lastIso} · $shutterStr · $evStr · ${"%+.1f°".format(telemetry.horizonTilt.rollDeg)}",
-                        color = EmberfrostColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    telemetry.bracketRecipe?.let { r ->
-                        Text(
-                            text = String.format(Locale.US, "[%.1f / 0 / +%.1f]", r.evShort, r.evLong),
-                            color = EmberfrostColors.FrostCyan,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
+                    },
+                    onTapLens = {
+                        uiState = uiState.copy(
+                            activeSheet = if (uiState.activeSheet == ViewfinderSheetTarget.LENS) ViewfinderSheetTarget.NONE
+                            else ViewfinderSheetTarget.LENS
                         )
-                    }
-                }
-
-                // Expanded Cinema Pro HUD (Histogram, Zebra, False Color, 3-Color Peaking, Quota, R7)
-                AnimatedVisibility(visible = hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LiveHistogramCanvas(
-                                snapshot = telemetry.histogram,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                horizontalAlignment = Alignment.End
-                            ) {
-                                MonitorToggleChip(
-                                    label = "ZEBRA 95%",
-                                    active = monitorState.zebraEnabled,
-                                    accent = EmberfrostColors.AmberWarn
-                                ) { monitorState = monitorState.copy(zebraEnabled = !monitorState.zebraEnabled) }
-
-                                MonitorToggleChip(
-                                    label = "FALSE IRE",
-                                    active = monitorState.falseColorEnabled,
-                                    accent = EmberfrostColors.FrostCyan
-                                ) { monitorState = monitorState.copy(falseColorEnabled = !monitorState.falseColorEnabled) }
-
-                                MonitorToggleChip(
-                                    label = if (monitorState.focusPeakingEnabled) {
-                                        "PEAK ${monitorState.focusPeakingColor.label.uppercase()}"
-                                    } else "PEAKING",
-                                    active = monitorState.focusPeakingEnabled,
-                                    accent = Color(monitorState.focusPeakingColor.argbHex)
-                                ) {
-                                    if (!monitorState.focusPeakingEnabled) {
-                                        monitorState = monitorState.copy(focusPeakingEnabled = true)
-                                    } else {
-                                        val nextIdx = monitorState.focusPeakingColor.ordinal + 1
-                                        if (nextIdx >= FocusPeakingColor.entries.size) {
-                                            monitorState = monitorState.copy(
-                                                focusPeakingEnabled = false,
-                                                focusPeakingColor = FocusPeakingColor.EMBER
-                                            )
-                                        } else {
-                                            monitorState = monitorState.copy(
-                                                focusPeakingColor = FocusPeakingColor.entries[nextIdx]
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (monitorState.falseColorEnabled) {
-                            FalseColorIreLegendBar()
-                        }
-
-                        // Metering selector + Scopes + AR Sky + Monitors Pro sheet row
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            MeteringModeSegmentedControl(
-                                selectedMode = telemetry.manualControl.meteringMode,
-                                onSelectMode = { cameraController.setMeteringMode(it) }
-                            )
-                            MonitorToggleChip(
-                                label = "SCOPES",
-                                active = showScopesOverlay,
-                                accent = EmberfrostColors.FrostCyan
-                            ) { showScopesOverlay = !showScopesOverlay }
-                            MonitorToggleChip(
-                                label = "AR SKY",
-                                active = showArSkyOverlay,
-                                accent = EmberfrostColors.AmberWarn
-                            ) { showArSkyOverlay = !showArSkyOverlay }
-                            MonitorToggleChip(
-                                label = "MONITORS",
-                                active = showMonitorSheet,
-                                accent = EmberfrostColors.EmberPrimary
-                            ) { showMonitorSheet = !showMonitorSheet }
-                        }
-
-                        if (showScopesOverlay) {
-                            val scopeSnap = remember(telemetry.latestLumaSample64x48) {
-                                telemetry.latestLumaSample64x48?.let {
-                                    CinemaScopeAnalyzer.analyzeLumaPlane(it, 64, 48, strideStep = 1)
-                                } ?: com.sniperoftdm.emberfrost.gl.CinemaScopeSnapshot()
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CompactWaveformMonitorPanel(
-                                    snapshot = scopeSnap,
-                                    mode = waveformMode,
-                                    onToggleMode = {
-                                        waveformMode = if (waveformMode == WaveformDisplayMode.LUMA) {
-                                            WaveformDisplayMode.RGB_PARADE
-                                        } else WaveformDisplayMode.LUMA
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                CompactVectorscopePanel(snapshot = scopeSnap)
-                            }
-                        }
-
-                        if (showMonitorSheet) {
-                            MonitoringStudioSheet(
-                                monitorState = monitorState,
-                                onUpdateState = { monitorState = it },
-                                onDismiss = { showMonitorSheet = false }
-                            )
-                        }
-
-                        AspectRatioAndBracketStrip(
-                            selectedAspect = monitorState.aspectRatioPreset,
-                            onSelectAspect = { monitorState = monitorState.copy(aspectRatioPreset = it) },
-                            bracketRecipe = telemetry.bracketRecipe,
-                            darkFrameStatus = null,
-                            lightTrailMode = lightTrailMode,
-                            onToggleLightTrailMode = {
-                                lightTrailMode = when (lightTrailMode) {
-                                    null -> LightTrailCompositeMode.MAX_BRIGHTEN
-                                    LightTrailCompositeMode.MAX_BRIGHTEN -> LightTrailCompositeMode.LINEAR_MEAN
-                                    LightTrailCompositeMode.LINEAR_MEAN -> null
-                                }
-                            }
-                        )
-                    }
-                }
+                    },
+                    onOpenSettings = onOpenSettings
+                )
             }
         }
 
         // =========================================================================
-        // BAND 2: UNDISTORTED CAMERA VIEWPORT + NON-OVERLAPPING LENS/ZOOM RAIL
+        // BAND 2: UNDISTORTED CAMERA VIEWPORT + SWIPE-DOWN HUD GESTURE
         // =========================================================================
         Box(
             modifier = Modifier
@@ -734,26 +552,32 @@ fun EmberfrostViewfinderScreen(
                 .padding(horizontal = 4.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color.Black)
-                .pointerInput(hudDensity) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (dragAmount < -32f && hudDensity == ViewfinderHudDensity.MIRRORLESS_PRECISION) {
-                            hudDensity = ViewfinderHudDensity.CINEMA_HUD_PRO
-                        } else if (dragAmount > 32f && hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO) {
-                            hudDensity = ViewfinderHudDensity.MIRRORLESS_PRECISION
+                .pointerInput(uiState) {
+                    var cumulativeDragPx = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { cumulativeDragPx = 0f },
+                        onVerticalDrag = { _, dragAmount -> cumulativeDragPx += dragAmount },
+                        onDragEnd = {
+                            val deltaDp = with(density) { cumulativeDragPx.toDp().value }
+                            val next = ViewfinderStateReducer.onVerticalSwipe(uiState, deltaDp)
+                            if (next != uiState) {
+                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                uiState = next
+                            }
+                            cumulativeDragPx = 0f
                         }
-                    }
+                    )
                 }
         ) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(hudDensity) {
+                    .pointerInput(wbEyedropperActive) {
                         detectTapGestures(
                             onTap = { offset ->
                                 val nx = (offset.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
                                 val ny = (offset.y / size.height.toFloat()).coerceIn(0.05f, 0.95f)
                                 if (wbEyedropperActive) {
-                                    // Sample neutral surface tone & solve Planckian Kelvin + Tint
                                     val sol = cameraController.applyWbEyedropperSample(0.62f, 0.56f, 0.52f)
                                     savedToastMessage = "WB Picked: ${sol.kelvin}K (${"%+.2f".format(sol.duvTint)} tint)"
                                     wbEyedropperActive = false
@@ -761,13 +585,6 @@ fun EmberfrostViewfinderScreen(
                                     tapFocusPoint = Pair(nx, ny)
                                     cameraController.setTapMetering(nx, ny)
                                     monitorState = monitorState.copy(focusLoupeCenterX = nx, focusLoupeCenterY = ny)
-                                }
-                            },
-                            onDoubleTap = {
-                                hudDensity = if (hudDensity == ViewfinderHudDensity.PURE_VIEWFINDER) {
-                                    ViewfinderHudDensity.MIRRORLESS_PRECISION
-                                } else {
-                                    ViewfinderHudDensity.PURE_VIEWFINDER
                                 }
                             }
                         )
@@ -798,18 +615,22 @@ fun EmberfrostViewfinderScreen(
                 }
             )
 
-            // Framing Guides, N7 Horizon Level & Focus Reticle
+            // Framing Guides & Roll-Gated Horizon Tick (Simple) or Dual-Axis Level (Studio)
             ViewfinderOpticalOverlays(
-                guideMode = guideMode,
+                guideMode = if (uiState.isSimpleMode) {
+                    if (uiState.gridEnabled) FramingGuideMode.RULE_OF_THIRDS else FramingGuideMode.NONE
+                } else guideMode,
                 rollDeg = telemetry.horizonTilt.rollDeg,
                 isTiltedAlert = telemetry.horizonTilt.isTiltedAlert,
                 tapFocusNormalized = tapFocusPoint,
-                aeLocked = telemetry.manualControl.aeLocked,
-                showFullGuides = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER
+                aeLocked = mc.aeLocked,
+                showFullGuides = !(uiState.isStudioMode && uiState.studioHudHidden),
+                simpleHorizonTickOnly = uiState.isSimpleMode,
+                horizonTickEnabled = uiState.horizonTickEnabled
             )
 
-            // Live 100% Offline AR Sun, Moon & Galactic Core Trajectory Overlay
-            if (showArSkyOverlay) {
+            // AR Sky Overlay (Studio Monitor drawer opt-in)
+            if (showArSkyOverlay && uiState.isStudioMode) {
                 val cap = telemetry.capability
                 val hFov = if (cap != null) ArSkyProjector.computeFovDegrees(cap.focalLengthMm, cap.sensorPhysicalHeightMm).toDouble() else 64.0
                 val vFov = if (cap != null) ArSkyProjector.computeFovDegrees(cap.focalLengthMm, cap.sensorPhysicalWidthMm).toDouble() else 80.0
@@ -821,8 +642,8 @@ fun EmberfrostViewfinderScreen(
                 )
             }
 
-            // Cinema Video Mode Tally, SMPTE Timecode, Stereo VU/PPM Meters & Pause/Marker HUD
-            if (isVideoMode) {
+            // Cinema Mode Overlay: ONLY visible during active recording (REC / PAUSED)
+            if (isRecActive) {
                 val remSec = BitrateCalculator.estimateRemainingSeconds(
                     availableBytes = quotaDecision.availableSpaceBytes,
                     videoBitrateBps = BitrateCalculator.computeBitrateBps(videoConfig)
@@ -837,6 +658,9 @@ fun EmberfrostViewfinderScreen(
                     vfrWarning = videoVfrWarning,
                     logPreviewProfile = monitorState.logPreviewProfile,
                     desqueeze = monitorState.anamorphicDesqueeze,
+                    storageFreeFraction = storageFreeFraction,
+                    showStorageCountdownToggle = uiState.showStorageCountdownToggle,
+                    hudHidden = uiState.studioHudHidden,
                     onPauseResume = {
                         if (videoTransportState == VideoRecordTransportState.RECORDING) {
                             if (pauseResumeController.pause()) videoTransportState = VideoRecordTransportState.PAUSED
@@ -854,7 +678,7 @@ fun EmberfrostViewfinderScreen(
                 )
             }
 
-            // Crisp shutter flash animation
+            // Crisp shutter flash
             if (flashAlpha > 0.01f) {
                 Box(
                     modifier = Modifier
@@ -863,28 +687,28 @@ fun EmberfrostViewfinderScreen(
                 )
             }
 
-            // Saved photo confirmation banner
+            // Friendly toast banner (captures, capability clamp notices, WB picks)
             savedToastMessage?.let { msg ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
+                        .padding(top = 12.dp, start = 16.dp, end = 16.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xDD06080D))
+                        .background(Color(0xEE06080D))
                         .border(1.dp, EmberfrostColors.EmeraldOk, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
                         text = msg,
-                        color = EmberfrostColors.EmeraldOk,
+                        color = EmberfrostColors.TextPrimary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
-            // Self-timer big countdown
+            // Self-timer countdown
             if (countdownSeconds > 0) {
                 Box(
                     modifier = Modifier
@@ -904,83 +728,10 @@ fun EmberfrostViewfinderScreen(
                     )
                 }
             }
-
-            // Multi-Lens / Logical Zoom Rail cleanly anchored inside viewport bottom-right/left (NEVER covered by dials!)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(if (leftHandedErgonomics) Alignment.BottomStart else Alignment.BottomEnd)
-                    .padding(10.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xB806080D))
-                        .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(22.dp))
-                        .padding(vertical = 6.dp, horizontal = 5.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    val activeZoom = telemetry.manualControl.zoomRatio
-                    val zoomStops = telemetry.zoomStops
-                    if (zoomStops.isNotEmpty()) {
-                        zoomStops.forEach { stop ->
-                            val selected = abs(activeZoom - stop.zoomRatio) < 0.12f
-                            LensPill(stop.label, selected = selected) {
-                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                cameraController.setZoomRatio(stop.zoomRatio)
-                            }
-                        }
-                    } else {
-                        LensPill(telemetry.activeLens?.zoomLabel ?: "1×", selected = true) {}
-                    }
-
-                    // Front <-> Back Camera Switch Pill
-                    val otherFacing = telemetry.availableLenses.firstOrNull {
-                        it.lensFacing != telemetry.activeLens?.lensFacing
-                    }
-                    if (otherFacing != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (telemetry.activeLens?.lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
-                                        EmberfrostColors.FrostCyan.copy(alpha = 0.24f)
-                                    } else Color.Transparent
-                                )
-                                .border(1.dp, EmberfrostColors.HairlineBorder, CircleShape)
-                                .clickable {
-                                    if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    cameraController.switchLens(otherFacing.cameraId)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Outlined.Cameraswitch,
-                                contentDescription = "Switch Front Back Camera",
-                                tint = EmberfrostColors.TextPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    // N6 Zero-Hunt Infinity Lock quick pill
-                    LensPill(
-                        label = "∞",
-                        selected = telemetry.manualControl.infinityLockEnabled,
-                        accent = EmberfrostColors.FrostCyan
-                    ) {
-                        cameraController.setInfinityLock(!telemetry.manualControl.infinityLockEnabled)
-                    }
-                }
-            }
         }
 
         // =========================================================================
-        // BAND 3: BOTTOM CONTROL DECK (Strictly above Android gesture bar!)
+        // BAND 3: PROGRESSIVE BOTTOM CONTROL DECK
         // =========================================================================
         Column(
             modifier = Modifier
@@ -988,714 +739,646 @@ fun EmberfrostViewfinderScreen(
                 .background(EmberfrostColors.ObsidianBg)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                // Smooth-Gliding Manual Ruler Dial + Companion Pro Panels
-                activeDial?.let { dial ->
-                    if (dial == ActiveManualDial.SHUTTER) {
-                        ShutterAngleSelectorBar(
-                            activeAngleDeg = telemetry.manualControl.shutterAngleDeg,
-                            evaluation = shutterAngleEval,
-                            mainsHz = mainsHz,
-                            onToggleMainsHz = {
-                                mainsHz = if (mainsHz == MainsFrequencyHz.HZ_50) MainsFrequencyHz.HZ_60 else MainsFrequencyHz.HZ_50
-                                telemetry.manualControl.shutterAngleDeg?.let { a ->
-                                    shutterAngleEval = cameraController.setShutterAngle(a, 24f, mainsHz)
-                                }
-                            },
-                            onSelectAngle = { deg ->
-                                shutterAngleEval = cameraController.setShutterAngle(deg, 24f, mainsHz)
+            // Active adjustment or grouped sheet
+            if (uiState.activeSheet != ViewfinderSheetTarget.NONE) {
+                ActiveViewfinderSheetHost(
+                    sheetTarget = uiState.activeSheet,
+                    uiState = uiState,
+                    telemetry = telemetry,
+                    videoConfig = videoConfig,
+                    audioConfig = audioConfig,
+                    monitorState = monitorState,
+                    effectiveVideoCapabilities = effectiveVideoCapabilities,
+                    defaultExportFormat = defaultExportFormat,
+                    solarLightBandName = solarSnapshot.lightBand.name,
+                    mainsHz = mainsHz,
+                    shutterAngleEval = shutterAngleEval,
+                    rackFocusPreset = rackFocusPreset,
+                    rackPullProgress = rackPullProgress,
+                    wbEyedropperActive = wbEyedropperActive,
+                    hapticsEnabled = hapticsEnabled,
+                    onUpdateManual = { transform -> cameraController.updateManualControl(transform) },
+                    onFocusLoupeChange = { enabled ->
+                        monitorState = monitorState.copy(focusLoupeEnabled = enabled, isDraggingManualFocus = enabled)
+                    },
+                    onToggleMainsHz = {
+                        mainsHz = if (mainsHz == MainsFrequencyHz.HZ_50) MainsFrequencyHz.HZ_60 else MainsFrequencyHz.HZ_50
+                        mc.shutterAngleDeg?.let { a ->
+                            shutterAngleEval = cameraController.setShutterAngle(a, 24f, mainsHz)
+                        }
+                    },
+                    onSelectShutterAngle = { deg ->
+                        shutterAngleEval = cameraController.setShutterAngle(deg, 24f, mainsHz)
+                    },
+                    onUpdateRackPreset = { rackFocusPreset = it },
+                    onTriggerRackPull = { forward ->
+                        scope.launch {
+                            val maxD = telemetry.activeLens?.capabilities?.minimumFocusDistanceDiopters ?: 10f
+                            val startMs = System.currentTimeMillis()
+                            while (true) {
+                                val elapsedSec = (System.currentTimeMillis() - startMs) / 1000f
+                                val sample = AfRackFocusController.samplePull(rackFocusPreset, elapsedSec, forward, maxD)
+                                rackPullProgress = sample.normalizedProgress
+                                cameraController.setDirectFocusDiopter(sample.diopters)
+                                if (sample.completed) break
+                                delay(24L)
                             }
-                        )
+                            delay(300L)
+                            rackPullProgress = null
+                        }
+                    },
+                    onToggleWbEyedropper = { wbEyedropperActive = !wbEyedropperActive },
+                    onOpenAstroCompass = onOpenAstroCompass,
+                    onSelectLens = { lens ->
+                        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        cameraController.switchLens(lens.cameraId)
+                    },
+                    onSelectExportFormat = onUpdateExportFormat,
+                    onUpdateVideoConfig = { videoConfig = it },
+                    onUpdateAudioConfig = {
+                        audioConfig = it
+                        proAudioEngine.setMuted(it.muted)
+                        proAudioEngine.setClipGuardEnabled(it.clipGuardEnabled)
+                    },
+                    onUpdateVideoControl = { vc -> cameraController.updateVideoControl { vc } },
+                    onUpdateMonitorState = { monitorState = it },
+                    onCapabilityClampNotice = { savedToastMessage = it },
+                    onSelectPhotoSubMode = { sm -> uiState = uiState.copy(photoSubMode = sm) },
+                    onSelectVideoSubMode = { sm -> uiState = uiState.copy(videoSubMode = sm) },
+                    onSelectStudioSubMode = { sm -> uiState = uiState.copy(studioSubMode = sm) },
+                    onDismiss = {
+                        monitorState = monitorState.copy(focusLoupeEnabled = false, isDraggingManualFocus = false)
+                        uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.NONE)
                     }
-                    if (dial == ActiveManualDial.FOCUS) {
-                        FocusQualityBarGraph(reading = telemetry.focusQuality, modifier = Modifier.fillMaxWidth())
-                        AfRackFocusPullPanel(
-                            preset = rackFocusPreset,
-                            currentDiopters = telemetry.manualControl.manualFocusDiopters ?: telemetry.lastFocusDistanceDiopters,
-                            pullProgress = rackPullProgress,
-                            onSetPointA = { rackFocusPreset = rackFocusPreset.copy(pointADiopters = it) },
-                            onSetPointB = { rackFocusPreset = rackFocusPreset.copy(pointBDiopters = it) },
-                            onUpdateDuration = { rackFocusPreset = rackFocusPreset.copy(durationSec = it) },
-                            onToggleEasing = {
-                                rackFocusPreset = rackFocusPreset.copy(
-                                    easing = if (rackFocusPreset.easing == RackFocusEasing.SMOOTH_HERMITE) {
-                                        RackFocusEasing.LINEAR
-                                    } else RackFocusEasing.SMOOTH_HERMITE
+                )
+            }
+
+            // Collapsible 3-tab Studio HUD Bottom Drawer (Monitor / Format / Diagnostics)
+            if (uiState.isStudioMode && uiState.studioDrawerOpen && !uiState.studioHudHidden) {
+                StudioBottomDrawer(
+                    selectedTab = uiState.studioDrawerTab,
+                    onSelectTab = { uiState = uiState.copy(studioDrawerTab = it) },
+                    onCloseDrawer = { uiState = uiState.copy(studioDrawerOpen = false) },
+                    telemetry = telemetry,
+                    monitorState = monitorState,
+                    onUpdateMonitorState = { monitorState = it },
+                    showScopesOverlay = showScopesOverlay,
+                    onToggleScopes = { showScopesOverlay = !showScopesOverlay },
+                    waveformMode = waveformMode,
+                    onToggleWaveformMode = {
+                        waveformMode = if (waveformMode == WaveformDisplayMode.LUMA) {
+                            WaveformDisplayMode.RGB_PARADE
+                        } else WaveformDisplayMode.LUMA
+                    },
+                    showArSkyOverlay = showArSkyOverlay,
+                    onToggleArSky = { showArSkyOverlay = !showArSkyOverlay },
+                    showMonitorSheet = showMonitorSheet,
+                    onToggleMonitorSheet = { showMonitorSheet = !showMonitorSheet },
+                    guideMode = guideMode,
+                    onSelectGuideMode = { guideMode = it },
+                    onSelectMeteringMode = { cameraController.setMeteringMode(it) },
+                    lightTrailMode = lightTrailMode,
+                    onCycleLightTrailMode = {
+                        lightTrailMode = when (lightTrailMode) {
+                            null -> LightTrailCompositeMode.MAX_BRIGHTEN
+                            LightTrailCompositeMode.MAX_BRIGHTEN -> LightTrailCompositeMode.LINEAR_MEAN
+                            LightTrailCompositeMode.LINEAR_MEAN -> null
+                        }
+                    },
+                    selectedExportFormat = defaultExportFormat,
+                    onSelectExportFormat = onUpdateExportFormat,
+                    selfTimer = selfTimer,
+                    onCycleSelfTimer = {
+                        selfTimer = SelfTimerMode.entries[(selfTimer.ordinal + 1) % SelfTimerMode.entries.size]
+                    },
+                    onOpenAstroCompass = onOpenAstroCompass,
+                    quotaDecision = quotaDecision,
+                    hwTelemetry = hwTelemetry,
+                    tierReport = tierReport,
+                    effectiveVideoCapabilities = effectiveVideoCapabilities
+                )
+            }
+
+            // Studio Look DNA Strip (optional toggle from right button in Studio Mode)
+            AnimatedVisibility(visible = uiState.isStudioMode && showLookStrip && !uiState.studioHudHidden) {
+                QuickLookStripPanel(
+                    selectedLook = selectedLook,
+                    lutStrength = monitorState.lutStrength,
+                    onSelectLook = { preset ->
+                        selectedLook = preset
+                        monitorState = monitorState.copy(lutStrength = preset.defaultStrength)
+                    },
+                    onChangeStrength = { monitorState = monitorState.copy(lutStrength = it) }
+                )
+            }
+
+            // Mode-specific above-shutter controls
+            if (uiState.isSimpleMode) {
+                if (!isRecActive) {
+                    SimpleModeThumbZoneControls(
+                        isVideoRecorderActive = uiState.isVideoRecordingFamilyActive,
+                        manualControl = mc,
+                        videoConfig = videoConfig,
+                        activeSheet = uiState.activeSheet,
+                        onTapEvPill = {
+                            uiState = uiState.copy(
+                                activeSheet = if (uiState.activeSheet == ViewfinderSheetTarget.EV) ViewfinderSheetTarget.NONE
+                                else ViewfinderSheetTarget.EV
+                            )
+                        },
+                        onTapFocusPill = {
+                            val isManualFocus = mc.manualFocusDiopters != null || mc.infinityLockEnabled
+                            if (isManualFocus && uiState.activeSheet != ViewfinderSheetTarget.FOCUS) {
+                                // Quick toggle back to AF or open sheet
+                                uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.FOCUS)
+                            } else {
+                                val opening = uiState.activeSheet != ViewfinderSheetTarget.FOCUS
+                                uiState = uiState.copy(
+                                    activeSheet = if (opening) ViewfinderSheetTarget.FOCUS else ViewfinderSheetTarget.NONE
                                 )
-                            },
-                            onTriggerPull = { forward ->
-                                scope.launch {
-                                    val maxD = telemetry.activeLens?.capabilities?.minimumFocusDistanceDiopters ?: 10f
-                                    val startMs = System.currentTimeMillis()
-                                    val totalMs = (rackFocusPreset.durationSec * 1000f).toLong().coerceAtLeast(250L)
-                                    while (true) {
-                                        val elapsedSec = (System.currentTimeMillis() - startMs) / 1000f
-                                        val sample = AfRackFocusController.samplePull(rackFocusPreset, elapsedSec, forward, maxD)
-                                        rackPullProgress = sample.normalizedProgress
-                                        cameraController.setDirectFocusDiopter(sample.diopters)
-                                        if (sample.completed) break
-                                        delay(24L)
-                                    }
-                                    delay(300L)
-                                    rackPullProgress = null
-                                }
+                                monitorState = monitorState.copy(focusLoupeEnabled = opening)
                             }
-                        )
-                    }
-                    if (dial == ActiveManualDial.WB) {
-                        val sceneName = solarSnapshot.lightBand.name
-                            .substringBefore('_')
-                            .lowercase(Locale.US)
-                            .replaceFirstChar { it.uppercase(Locale.US) }
-                        WbTintAndEyedropperBar(
-                            tint = telemetry.manualControl.manualTint,
-                            eyedropperActive = wbEyedropperActive,
-                            onTintChange = { t -> cameraController.updateManualControl { it.copy(manualTint = t, manualKelvin = it.manualKelvin ?: 5600) } },
-                            onResetTint = { cameraController.updateManualControl { it.copy(manualTint = 0f) } },
-                            onToggleEyedropper = { wbEyedropperActive = !wbEyedropperActive },
-                            autoSceneLabel = "Auto scene · $sceneName",
-                            onAutoSceneClick = onOpenAstroCompass
-                        )
-                    }
-                    ActiveManualDialPanel(
-                        dial = dial,
-                        telemetry = telemetry,
-                        hapticsEnabled = hapticsEnabled,
-                        onUpdateManual = { transform -> cameraController.updateManualControl(transform) },
-                        onFocusLoupeChange = { enabled ->
-                            monitorState = monitorState.copy(focusLoupeEnabled = enabled, isDraggingManualFocus = enabled)
+                        },
+                        onTapWbPill = {
+                            uiState = uiState.copy(
+                                activeSheet = if (uiState.activeSheet == ViewfinderSheetTarget.WB) ViewfinderSheetTarget.NONE
+                                else ViewfinderSheetTarget.WB
+                            )
+                        },
+                        onTapVideoSummary = {
+                            uiState = uiState.copy(
+                                activeSheet = if (uiState.activeSheet == ViewfinderSheetTarget.SIMPLE_VIDEO) ViewfinderSheetTarget.NONE
+                                else ViewfinderSheetTarget.SIMPLE_VIDEO
+                            )
+                        }
+                    )
+
+                    HardwareLensPickerStrip(
+                        availableLenses = telemetry.availableLenses,
+                        activeLensId = telemetry.activeLens?.cameraId,
+                        onSelectLens = { lens ->
+                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            cameraController.switchLens(lens.cameraId)
                         }
                     )
                 }
-
-                // Live 3D LUT Quick Look Strip
-                AnimatedVisibility(visible = showLookStrip) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(EmberfrostColors.SurfaceDark)
-                            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            QUICK_LOOKS.forEach { preset ->
-                                val active = selectedLook.id == preset.id
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) Color(preset.accentHex).copy(alpha = 0.24f) else EmberfrostColors.SurfaceElevated)
-                                        .border(
-                                            1.dp,
-                                            if (active) Color(preset.accentHex) else EmberfrostColors.HairlineBorder,
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .clickable {
-                                            selectedLook = preset
-                                            monitorState = monitorState.copy(lutStrength = preset.defaultStrength)
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = preset.label,
-                                        color = if (active) Color(preset.accentHex) else EmberfrostColors.TextSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            }
+            } else if (!uiState.studioHudHidden) {
+                // Studio Mode: Tap-to-adjust telemetry strip + dynamic active-override chips
+                StudioTapToAdjustTelemetryStrip(
+                    manualControl = mc,
+                    lastIso = telemetry.lastIso,
+                    lastExposureNs = telemetry.lastExposureNs,
+                    activeSheet = uiState.activeSheet,
+                    onTapField = { field ->
+                        val next = ViewfinderStateReducer.onTapTelemetryField(uiState, field)
+                        uiState = next.copy(studioDrawerOpen = false)
+                        if (field == StudioTelemetryField.FOCUS) {
+                            monitorState = monitorState.copy(focusLoupeEnabled = next.activeSheet == ViewfinderSheetTarget.FOCUS)
                         }
-                        if (selectedLook.id != "native") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("LUT ${(monitorState.lutStrength * 100).toInt()}%", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = EmberfrostColors.TextSecondary)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Slider(
-                                    value = monitorState.lutStrength,
-                                    onValueChange = { monitorState = monitorState.copy(lutStrength = it) },
-                                    modifier = Modifier.weight(1f),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = EmberfrostColors.EmberPrimary,
-                                        activeTrackColor = EmberfrostColors.EmberPrimary
-                                    )
-                                )
-                            }
-                        }
+                    },
+                    onToggleAeLock = {
+                        cameraController.updateManualControl { it.copy(aeLocked = !it.aeLocked) }
                     }
-                }
+                )
 
-                // Uniform-Height Manual Control Bar (ISO | S | EV | MF | WB | AE-L)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val mc = telemetry.manualControl
-                    ManualParamPill(
-                        title = "ISO",
-                        value = mc.manualIso?.toString() ?: "A",
-                        selected = activeDial == ActiveManualDial.ISO,
-                        isManual = mc.manualIso != null,
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) { activeDial = if (activeDial == ActiveManualDial.ISO) null else ActiveManualDial.ISO }
-
-                    ManualParamPill(
-                        title = "S",
-                        value = mc.manualExposureNs?.let { formatShutterNs(it) } ?: "A",
-                        selected = activeDial == ActiveManualDial.SHUTTER,
-                        isManual = mc.manualExposureNs != null,
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) { activeDial = if (activeDial == ActiveManualDial.SHUTTER) null else ActiveManualDial.SHUTTER }
-
-                    ManualParamPill(
-                        title = "EV",
-                        value = "%+.1f".format(mc.evCompensationSteps / 3.0),
-                        selected = activeDial == ActiveManualDial.EV,
-                        isManual = mc.evCompensationSteps != 0,
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) { activeDial = if (activeDial == ActiveManualDial.EV) null else ActiveManualDial.EV }
-
-                    ManualParamPill(
-                        title = "MF",
-                        value = when {
-                            mc.infinityLockEnabled -> "∞"
-                            mc.manualFocusDiopters != null -> "%.1fD".format(mc.manualFocusDiopters)
-                            else -> "AF"
-                        },
-                        selected = activeDial == ActiveManualDial.FOCUS,
-                        isManual = mc.manualFocusDiopters != null || mc.infinityLockEnabled,
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) {
-                        val opening = activeDial != ActiveManualDial.FOCUS
-                        activeDial = if (opening) ActiveManualDial.FOCUS else null
-                        monitorState = monitorState.copy(focusLoupeEnabled = opening)
+                DynamicActiveOverrideStrip(
+                    manualControl = mc,
+                    onClearOverride = { kind ->
+                        cameraController.updateManualControl { ViewfinderStateReducer.clearOverride(it, kind) }
+                    },
+                    onResetAll = {
+                        cameraController.updateManualControl { ViewfinderStateReducer.resetAllOverrides(it) }
                     }
+                )
 
-                    ManualParamPill(
-                        title = "WB",
-                        value = mc.manualKelvin?.let { "${it}K" } ?: "AWB",
-                        selected = activeDial == ActiveManualDial.WB,
-                        isManual = mc.manualKelvin != null,
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) { activeDial = if (activeDial == ActiveManualDial.WB) null else ActiveManualDial.WB }
-
-                    Box(
-                        modifier = Modifier
-                            .width(44.dp)
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (mc.aeLocked) EmberfrostColors.AmberWarn.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                            .border(
-                                1.dp,
-                                if (mc.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.HairlineBorder,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable { cameraController.updateManualControl { it.copy(aeLocked = !it.aeLocked) } },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Outlined.Lock,
-                            contentDescription = "AE Lock",
-                            tint = if (mc.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.TextMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                // Cinema Video Settings Deck when VIDEO mode & deck expanded
-                if (isVideoMode && showVideoDeck) {
-                    CinemaVideoSettingsDrawer(
+                // Studio Video mode: 4 summary chips (never the permanent 25-chip grid!)
+                if (uiState.isVideoRecordingFamilyActive && !isRecActive) {
+                    StudioVideoSummaryChipRow(
                         config = videoConfig,
-                        audioConfig = audioConfig,
                         videoControl = telemetry.videoControl,
                         desqueeze = monitorState.anamorphicDesqueeze,
-                        logPreview = monitorState.logPreviewProfile,
-                        lutMode = monitorState.monitorLutMode,
-                        effectiveCapabilities = effectiveVideoCapabilities,
-                        onCapabilityClampNotice = { savedToastMessage = it },
-                        onUpdateConfig = { videoConfig = it },
-                        onUpdateAudio = {
-                            audioConfig = it
-                            proAudioEngine.setMuted(it.muted)
-                            proAudioEngine.setClipGuardEnabled(it.clipGuardEnabled)
-                        },
-                        onUpdateVideoControl = { vc -> cameraController.updateVideoControl { vc } },
-                        onSelectDesqueeze = { d -> monitorState = monitorState.copy(anamorphicDesqueeze = d) },
-                        onSelectLogPreview = { lp -> monitorState = monitorState.copy(logPreviewProfile = lp) },
-                        onSelectLutMode = { lm -> monitorState = monitorState.copy(monitorLutMode = lm) }
+                        activeSheet = uiState.activeSheet,
+                        onSelectGroup = { group ->
+                            val target = when (group) {
+                                StudioVideoSummaryGroup.FORMAT -> ViewfinderSheetTarget.STUDIO_VIDEO_FORMAT
+                                StudioVideoSummaryGroup.COLOR -> ViewfinderSheetTarget.STUDIO_VIDEO_COLOR
+                                StudioVideoSummaryGroup.STABILIZATION -> ViewfinderSheetTarget.STUDIO_VIDEO_STAB
+                                StudioVideoSummaryGroup.ANAMORPHIC -> ViewfinderSheetTarget.STUDIO_VIDEO_ANAMORPHIC
+                            }
+                            uiState = uiState.copy(
+                                studioDrawerOpen = false,
+                                activeSheet = if (uiState.activeSheet == target) ViewfinderSheetTarget.NONE else target
+                            )
+                        }
                     )
                 }
-
-                // 6-Mode Photo + Cinema VIDEO Capture Carousel
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                ) {
-                    EmberfrostCaptureMode.entries.forEach { mode ->
-                        val active = !isVideoMode && telemetry.captureMode == mode
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.18f) else Color.Transparent)
-                                .clickable {
-                                    if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    isVideoMode = false
-                                    showVideoDeck = false
-                                    cameraController.setCaptureMode(mode)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = mode.shortLabel,
-                                color = if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            if (active) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(16.dp)
-                                        .height(2.dp)
-                                        .background(EmberfrostColors.EmberPrimary, CircleShape)
-                                )
-                            }
-                        }
-                    }
-
-                    // Dedicated Offline Cinema VIDEO Mode Tab
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isVideoMode) EmberfrostColors.CrimsonClip.copy(alpha = 0.22f) else Color.Transparent)
-                            .clickable {
-                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (isVideoMode) {
-                                    showVideoDeck = !showVideoDeck
-                                } else {
-                                    isVideoMode = true
-                                    showVideoDeck = true
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = if (isVideoMode) "VIDEO ▾" else "VIDEO",
-                            color = if (isVideoMode) EmberfrostColors.CrimsonClip else EmberfrostColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (isVideoMode) FontWeight.Bold else FontWeight.Medium,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        if (isVideoMode) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(18.dp)
-                                    .height(2.dp)
-                                    .background(EmberfrostColors.CrimsonClip, CircleShape)
-                            )
-                        }
-                    }
-                }
             }
 
-            // Bottom Shutter Row (Vault Thumbnail | Ember Shutter + Progress Ring | Look DNA)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(EmberfrostColors.SurfaceElevated)
-                            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenVault),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (lastThumbBitmap != null) {
-                            Image(
-                                bitmap = lastThumbBitmap!!.asImageBitmap(),
-                                contentDescription = "Last Captured Photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .background(Color(0xBB06080D))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            ) {
-                                Text("$vaultCount", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = Color.White)
-                            }
-                        } else {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Outlined.PhotoLibrary,
-                                    contentDescription = "Open Gallery Vault",
-                                    tint = EmberfrostColors.FrostCyan,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = "$vaultCount",
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = EmberfrostColors.TextSecondary
-                                )
-                            }
+            // 3-Family Mode Carousel: Photo · Video · Studio (never clips off-screen)
+            if (!isRecActive && !(uiState.isStudioMode && uiState.studioHudHidden)) {
+                ModeFamilyCarousel(
+                    uiState = uiState,
+                    onSelectFamily = { family ->
+                        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        uiState = ViewfinderStateReducer.selectFamily(uiState, family)
+                    },
+                    onOpenSubModeSheet = { family ->
+                        val sheet = when (family) {
+                            CaptureModeFamily.PHOTO -> ViewfinderSheetTarget.PHOTO_SUBMODES
+                            CaptureModeFamily.VIDEO -> ViewfinderSheetTarget.VIDEO_SUBMODES
+                            CaptureModeFamily.STUDIO -> ViewfinderSheetTarget.STUDIO_SUBMODES
                         }
-                    }
-                } else {
-                    Spacer(modifier = Modifier.size(54.dp))
-                }
-
-                // Tactile Ember Shutter / Cinema REC Button
-                val isRecActive = videoTransportState == VideoRecordTransportState.RECORDING ||
-                    videoTransportState == VideoRecordTransportState.PAUSED
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clickable {
-                            if (isVideoMode) toggleVideoRecording() else executeShutter()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val progress = telemetry.burstProgressFraction
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = (if (isVideoMode) EmberfrostColors.CrimsonClip else EmberfrostColors.EmberPrimary).copy(alpha = 0.35f),
-                            style = Stroke(width = 3.5.dp.toPx())
+                        uiState = uiState.copy(
+                            studioDrawerOpen = false,
+                            activeSheet = if (uiState.activeSheet == sheet) ViewfinderSheetTarget.NONE else sheet
                         )
-                        if (progress != null) {
-                            drawArc(
-                                color = EmberfrostColors.FrostCyan,
-                                startAngle = -90f,
-                                sweepAngle = progress * 360f,
-                                useCenter = false,
-                                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                        } else {
-                            drawCircle(
-                                color = if (isVideoMode) EmberfrostColors.CrimsonClip else EmberfrostColors.EmberPrimary,
-                                style = Stroke(width = 3.dp.toPx())
-                            )
-                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(if (isRecActive) 34.dp else 58.dp)
-                            .clip(if (isRecActive) RoundedCornerShape(8.dp) else CircleShape)
-                            .background(
-                                when {
-                                    isVideoMode -> EmberfrostColors.CrimsonClip
-                                    telemetry.burstProgressFraction != null -> EmberfrostColors.EmberPrimary
-                                    else -> Color(0xFFF8FAFC)
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!isVideoMode && selfTimer != SelfTimerMode.OFF) {
-                            Text(
-                                text = selfTimer.label,
-                                color = Color.Black,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-                }
-
-                if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (showLookStrip) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                            .border(
-                                1.dp,
-                                if (showLookStrip) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder,
-                                RoundedCornerShape(14.dp)
-                            )
-                            .clickable { showLookStrip = !showLookStrip },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                if (showLookStrip) Icons.Outlined.Tune else Icons.Outlined.AutoAwesome,
-                                contentDescription = "Look DNA LUT Strip",
-                                tint = if (showLookStrip) EmberfrostColors.EmberPrimary else EmberfrostColors.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "LOOK",
-                                fontSize = 8.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = EmberfrostColors.TextSecondary
-                            )
-                        }
-                    }
-                } else {
-                    Spacer(modifier = Modifier.size(54.dp))
-                }
+                )
             }
 
-            // Clean footer (hardware/pipeline jargon relocated to Settings → Diagnostics)
+            // Bottom Action Row: Gallery | Shutter / REC | Flip (Simple) or Look (Studio)
+            ViewfinderShutterActionRow(
+                isSimpleMode = uiState.isSimpleMode,
+                isVideoRecorderActive = uiState.isVideoRecordingFamilyActive,
+                isRecordingActive = isRecActive,
+                burstProgressFraction = telemetry.burstProgressFraction,
+                selfTimer = selfTimer,
+                vaultCount = vaultCount,
+                lastThumbBitmap = lastThumbBitmap,
+                showLookStrip = showLookStrip,
+                canFlipCamera = otherFacingLens != null,
+                onOpenVault = onOpenVault,
+                onShutterClick = {
+                    if (uiState.isVideoRecordingFamilyActive) toggleVideoRecording() else executeShutter()
+                },
+                onShutterLongPress = {
+                    uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.FORMAT)
+                },
+                onFlipCamera = {
+                    otherFacingLens?.let { lens ->
+                        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        cameraController.switchLens(lens.cameraId)
+                    }
+                },
+                onToggleLookStrip = { showLookStrip = !showLookStrip }
+            )
         }
     }
 }
 
 @Composable
-private fun ActiveManualDialPanel(
-    dial: ActiveManualDial,
-    telemetry: com.sniperoftdm.emberfrost.camera.LiveTelemetryState,
+private fun ActiveViewfinderSheetHost(
+    sheetTarget: ViewfinderSheetTarget,
+    uiState: ViewfinderUiState,
+    telemetry: LiveTelemetryState,
+    videoConfig: com.sniperoftdm.emberfrost.video.VideoRecordingConfig,
+    audioConfig: AudioCaptureConfig,
+    monitorState: PreviewMonitorState,
+    effectiveVideoCapabilities: com.sniperoftdm.emberfrost.video.EffectiveVideoCapabilities,
+    defaultExportFormat: ExportFormat,
+    solarLightBandName: String,
+    mainsHz: MainsFrequencyHz,
+    shutterAngleEval: ShutterAngleEvaluation?,
+    rackFocusPreset: AfRackFocusPreset,
+    rackPullProgress: Float?,
+    wbEyedropperActive: Boolean,
     hapticsEnabled: Boolean,
-    onUpdateManual: ((com.sniperoftdm.emberfrost.camera.ManualCameraControlState) -> com.sniperoftdm.emberfrost.camera.ManualCameraControlState) -> Unit,
-    onFocusLoupeChange: (Boolean) -> Unit
+    onUpdateManual: ((ManualCameraControlState) -> ManualCameraControlState) -> Unit,
+    onFocusLoupeChange: (Boolean) -> Unit,
+    onToggleMainsHz: () -> Unit,
+    onSelectShutterAngle: (Float?) -> Unit,
+    onUpdateRackPreset: (AfRackFocusPreset) -> Unit,
+    onTriggerRackPull: (Boolean) -> Unit,
+    onToggleWbEyedropper: () -> Unit,
+    onOpenAstroCompass: () -> Unit,
+    onSelectLens: (com.sniperoftdm.emberfrost.camera.LensProfile) -> Unit,
+    onSelectExportFormat: (ExportFormat) -> Unit,
+    onUpdateVideoConfig: (com.sniperoftdm.emberfrost.video.VideoRecordingConfig) -> Unit,
+    onUpdateAudioConfig: (AudioCaptureConfig) -> Unit,
+    onUpdateVideoControl: (com.sniperoftdm.emberfrost.camera.VideoExposureControlState) -> Unit,
+    onUpdateMonitorState: (PreviewMonitorState) -> Unit,
+    onCapabilityClampNotice: (String) -> Unit,
+    onSelectPhotoSubMode: (PhotoSubMode) -> Unit,
+    onSelectVideoSubMode: (VideoSubMode) -> Unit,
+    onSelectStudioSubMode: (StudioSubMode) -> Unit,
+    onDismiss: () -> Unit
 ) {
     val mc = telemetry.manualControl
-    when (dial) {
-        ActiveManualDial.ISO -> {
+    when (sheetTarget) {
+        ViewfinderSheetTarget.ISO -> {
             val idx = ISO_STEPS.indexOf(mc.manualIso ?: telemetry.lastIso).let { if (it >= 0) it else 1 }
-            TactileSteppedRulerDial(
-                label = "ISO",
-                formattedValue = mc.manualIso?.toString() ?: "AUTO (${telemetry.lastIso})",
-                isAuto = mc.manualIso == null,
-                stepLabels = ISO_STEPS.map { it.toString() },
-                selectedIndex = idx,
-                hapticsEnabled = hapticsEnabled,
-                onSelectIndex = { i ->
-                    onUpdateManual {
-                        it.copy(
-                            manualIso = ISO_STEPS[i],
-                            exposureMode = if (it.manualExposureNs != null) ExposurePriorityMode.FULL_MANUAL else ExposurePriorityMode.ISO_PRIORITY
-                        )
+            SheetCardContainer(title = "ISO Sensitivity", onDismiss = onDismiss) {
+                TactileSteppedRulerDial(
+                    label = "ISO",
+                    formattedValue = mc.manualIso?.toString() ?: "Auto (${telemetry.lastIso})",
+                    isAuto = mc.manualIso == null,
+                    stepLabels = ISO_STEPS.map { it.toString() },
+                    selectedIndex = idx,
+                    hapticsEnabled = hapticsEnabled,
+                    onSelectIndex = { i ->
+                        onUpdateManual {
+                            it.copy(
+                                manualIso = ISO_STEPS[i],
+                                exposureMode = if (it.manualExposureNs != null) ExposurePriorityMode.FULL_MANUAL else ExposurePriorityMode.ISO_PRIORITY
+                            )
+                        }
+                    },
+                    onResetAuto = {
+                        onUpdateManual {
+                            it.copy(
+                                manualIso = null,
+                                exposureMode = if (it.manualExposureNs != null) ExposurePriorityMode.SHUTTER_PRIORITY else ExposurePriorityMode.AUTO
+                            )
+                        }
                     }
-                },
-                onResetAuto = {
-                    onUpdateManual {
-                        it.copy(
-                            manualIso = null,
-                            exposureMode = if (it.manualExposureNs != null) ExposurePriorityMode.SHUTTER_PRIORITY else ExposurePriorityMode.AUTO
-                        )
-                    }
-                }
-            )
+                )
+            }
         }
-        ActiveManualDial.SHUTTER -> {
+
+        ViewfinderSheetTarget.SHUTTER -> {
             val curNs = mc.manualExposureNs ?: telemetry.lastExposureNs
             val idx = SHUTTER_STEPS_NS.indices.minByOrNull { abs(SHUTTER_STEPS_NS[it] - curNs) } ?: 6
-            TactileSteppedRulerDial(
-                label = "SHUTTER",
-                formattedValue = mc.manualExposureNs?.let { formatShutterNs(it) } ?: "AUTO (${formatShutterNs(telemetry.lastExposureNs)})",
-                isAuto = mc.manualExposureNs == null,
-                stepLabels = SHUTTER_STEPS_NS.map { formatShutterNs(it) },
-                selectedIndex = idx,
-                hapticsEnabled = hapticsEnabled,
-                onSelectIndex = { i ->
-                    onUpdateManual {
-                        it.copy(
-                            manualExposureNs = SHUTTER_STEPS_NS[i],
-                            exposureMode = if (it.manualIso != null) ExposurePriorityMode.FULL_MANUAL else ExposurePriorityMode.SHUTTER_PRIORITY
-                        )
+            SheetCardContainer(title = "Shutter Speed & Angle", onDismiss = onDismiss) {
+                ShutterAngleSelectorBar(
+                    activeAngleDeg = mc.shutterAngleDeg,
+                    evaluation = shutterAngleEval,
+                    mainsHz = mainsHz,
+                    onToggleMainsHz = onToggleMainsHz,
+                    onSelectAngle = onSelectShutterAngle
+                )
+                TactileSteppedRulerDial(
+                    label = "SHUTTER",
+                    formattedValue = mc.manualExposureNs?.let { ViewfinderFriendlyLabels.shutterLabel(it) }
+                        ?: "Auto (${ViewfinderFriendlyLabels.shutterLabel(telemetry.lastExposureNs)})",
+                    isAuto = mc.manualExposureNs == null,
+                    stepLabels = SHUTTER_STEPS_NS.map { ViewfinderFriendlyLabels.shutterLabel(it) },
+                    selectedIndex = idx,
+                    hapticsEnabled = hapticsEnabled,
+                    onSelectIndex = { i ->
+                        onUpdateManual {
+                            it.copy(
+                                manualExposureNs = SHUTTER_STEPS_NS[i],
+                                exposureMode = if (it.manualIso != null) ExposurePriorityMode.FULL_MANUAL else ExposurePriorityMode.SHUTTER_PRIORITY
+                            )
+                        }
+                    },
+                    onResetAuto = {
+                        onUpdateManual {
+                            it.copy(
+                                manualExposureNs = null,
+                                shutterAngleDeg = null,
+                                exposureMode = if (it.manualIso != null) ExposurePriorityMode.ISO_PRIORITY else ExposurePriorityMode.AUTO
+                            )
+                        }
                     }
-                },
-                onResetAuto = {
-                    onUpdateManual {
-                        it.copy(
-                            manualExposureNs = null,
-                            exposureMode = if (it.manualIso != null) ExposurePriorityMode.ISO_PRIORITY else ExposurePriorityMode.AUTO
-                        )
-                    }
+                )
+            }
+        }
+
+        ViewfinderSheetTarget.EV -> {
+            if (uiState.isSimpleMode) {
+                SimpleEvSliderSheet(
+                    evCompensationSteps = mc.evCompensationSteps,
+                    onChangeEvSteps = { steps -> onUpdateManual { it.copy(evCompensationSteps = steps) } },
+                    onResetEv = { onUpdateManual { it.copy(evCompensationSteps = 0) } },
+                    onDismiss = onDismiss
+                )
+            } else {
+                val idx = EV_STEPS.indexOf(mc.evCompensationSteps).let { if (it >= 0) it else 9 }
+                SheetCardContainer(title = "Exposure Compensation", onDismiss = onDismiss) {
+                    TactileSteppedRulerDial(
+                        label = "EV",
+                        formattedValue = "%+.1f EV".format(mc.evCompensationSteps / 3.0),
+                        isAuto = mc.evCompensationSteps == 0,
+                        stepLabels = EV_STEPS.map { "%+.1f".format(it / 3.0) },
+                        selectedIndex = idx,
+                        hapticsEnabled = hapticsEnabled,
+                        onSelectIndex = { i -> onUpdateManual { it.copy(evCompensationSteps = EV_STEPS[i]) } },
+                        onResetAuto = { onUpdateManual { it.copy(evCompensationSteps = 0) } }
+                    )
                 }
-            )
+            }
         }
-        ActiveManualDial.EV -> {
-            val idx = EV_STEPS.indexOf(mc.evCompensationSteps).let { if (it >= 0) it else 9 }
-            TactileSteppedRulerDial(
-                label = "EXPOSURE COMP",
-                formattedValue = "%+.1f EV".format(mc.evCompensationSteps / 3.0),
-                isAuto = mc.evCompensationSteps == 0,
-                stepLabels = EV_STEPS.map { "%+.1f".format(it / 3.0) },
-                selectedIndex = idx,
-                hapticsEnabled = hapticsEnabled,
-                onSelectIndex = { i -> onUpdateManual { it.copy(evCompensationSteps = EV_STEPS[i]) } },
-                onResetAuto = { onUpdateManual { it.copy(evCompensationSteps = 0) } }
-            )
+
+        ViewfinderSheetTarget.WB -> {
+            val idx = KELVIN_STEPS.indexOf(mc.manualKelvin ?: 5500).let { if (it >= 0) it else 6 }
+            SheetCardContainer(title = "White Balance", onDismiss = onDismiss) {
+                WbTintAndEyedropperBar(
+                    tint = mc.manualTint,
+                    eyedropperActive = wbEyedropperActive,
+                    onTintChange = { t -> onUpdateManual { it.copy(manualTint = t, manualKelvin = it.manualKelvin ?: 5600) } },
+                    onResetTint = { onUpdateManual { it.copy(manualTint = 0f) } },
+                    onToggleEyedropper = onToggleWbEyedropper,
+                    autoSceneLabel = ViewfinderFriendlyLabels.autoSceneLabel(solarLightBandName),
+                    onAutoSceneClick = onOpenAstroCompass
+                )
+                TactileSteppedRulerDial(
+                    label = "KELVIN",
+                    formattedValue = ViewfinderFriendlyLabels.whiteBalanceLabel(mc.manualKelvin),
+                    isAuto = mc.manualKelvin == null,
+                    stepLabels = KELVIN_STEPS.map { "${it}K" },
+                    selectedIndex = idx,
+                    hapticsEnabled = hapticsEnabled,
+                    onSelectIndex = { i -> onUpdateManual { it.copy(manualKelvin = KELVIN_STEPS[i]) } },
+                    onResetAuto = { onUpdateManual { it.copy(manualKelvin = null, manualTint = 0f) } }
+                )
+            }
         }
-        ActiveManualDial.FOCUS -> {
+
+        ViewfinderSheetTarget.FOCUS -> {
             val maxD = (telemetry.activeLens?.capabilities?.minimumFocusDistanceDiopters ?: 10f).coerceAtLeast(1f)
             val steps = (0..20).map { (it / 20f) * maxD }
             val curD = mc.manualFocusDiopters ?: 0f
             val idx = steps.indices.minByOrNull { abs(steps[it] - curD) } ?: 0
-            TactileSteppedRulerDial(
-                label = "MANUAL FOCUS (4× LOUPE)",
-                formattedValue = if (mc.manualFocusDiopters == null) "CONTINUOUS AF"
-                else if (curD < 0.05f) "∞ INFINITY" else "%.2f D".format(curD),
-                isAuto = mc.manualFocusDiopters == null && !mc.infinityLockEnabled,
-                stepLabels = steps.map { "%.1fD".format(it) },
-                selectedIndex = idx,
-                hapticsEnabled = hapticsEnabled,
-                onSelectIndex = { i ->
-                    onFocusLoupeChange(true)
-                    onUpdateManual { it.copy(infinityLockEnabled = false, manualFocusDiopters = steps[i]) }
-                },
-                onResetAuto = {
-                    onFocusLoupeChange(false)
-                    onUpdateManual { it.copy(infinityLockEnabled = false, manualFocusDiopters = null) }
+            SheetCardContainer(title = ViewfinderFriendlyLabels.focusLabel(mc.manualFocusDiopters, mc.infinityLockEnabled), onDismiss = onDismiss) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SheetSelectableChip("Auto Focus", mc.manualFocusDiopters == null && !mc.infinityLockEnabled) {
+                        onFocusLoupeChange(false)
+                        onUpdateManual { it.copy(manualFocusDiopters = null, infinityLockEnabled = false) }
+                    }
+                    SheetSelectableChip("∞ Lock", mc.infinityLockEnabled, EmberfrostColors.FrostCyan) {
+                        onFocusLoupeChange(false)
+                        onUpdateManual { it.copy(infinityLockEnabled = !it.infinityLockEnabled, manualFocusDiopters = null) }
+                    }
                 }
-            )
+                TactileSteppedRulerDial(
+                    label = "FOCUS DISTANCE",
+                    formattedValue = ViewfinderFriendlyLabels.focusLabel(mc.manualFocusDiopters, mc.infinityLockEnabled),
+                    isAuto = mc.manualFocusDiopters == null && !mc.infinityLockEnabled,
+                    stepLabels = steps.map { "%.1fD".format(it) },
+                    selectedIndex = idx,
+                    hapticsEnabled = hapticsEnabled,
+                    onSelectIndex = { i ->
+                        onFocusLoupeChange(true)
+                        onUpdateManual { it.copy(infinityLockEnabled = false, manualFocusDiopters = steps[i]) }
+                    },
+                    onResetAuto = {
+                        onFocusLoupeChange(false)
+                        onUpdateManual { it.copy(infinityLockEnabled = false, manualFocusDiopters = null) }
+                    }
+                )
+                if (uiState.isStudioMode) {
+                    FocusQualityBarGraph(reading = telemetry.focusQuality, modifier = Modifier.fillMaxWidth())
+                    AfRackFocusPullPanel(
+                        preset = rackFocusPreset,
+                        currentDiopters = mc.manualFocusDiopters ?: telemetry.lastFocusDistanceDiopters,
+                        pullProgress = rackPullProgress,
+                        onSetPointA = { onUpdateRackPreset(rackFocusPreset.copy(pointADiopters = it)) },
+                        onSetPointB = { onUpdateRackPreset(rackFocusPreset.copy(pointBDiopters = it)) },
+                        onUpdateDuration = { onUpdateRackPreset(rackFocusPreset.copy(durationSec = it)) },
+                        onToggleEasing = {
+                            onUpdateRackPreset(
+                                rackFocusPreset.copy(
+                                    easing = if (rackFocusPreset.easing == RackFocusEasing.SMOOTH_HERMITE) {
+                                        RackFocusEasing.LINEAR
+                                    } else RackFocusEasing.SMOOTH_HERMITE
+                                )
+                            )
+                        },
+                        onTriggerPull = onTriggerRackPull
+                    )
+                }
+            }
         }
-        ActiveManualDial.WB -> {
-            val idx = KELVIN_STEPS.indexOf(mc.manualKelvin ?: 6500).let { if (it >= 0) it else 8 }
-            TactileSteppedRulerDial(
-                label = "WHITE BALANCE",
-                formattedValue = mc.manualKelvin?.let { "${it}K" } ?: "AUTO AWB",
-                isAuto = mc.manualKelvin == null,
-                stepLabels = KELVIN_STEPS.map { "${it}K" },
-                selectedIndex = idx,
-                hapticsEnabled = hapticsEnabled,
-                onSelectIndex = { i -> onUpdateManual { it.copy(manualKelvin = KELVIN_STEPS[i]) } },
-                onResetAuto = { onUpdateManual { it.copy(manualKelvin = null) } }
-            )
-        }
+
+        ViewfinderSheetTarget.LENS -> LensPickerSheet(
+            availableLenses = telemetry.availableLenses,
+            activeLensId = telemetry.activeLens?.cameraId,
+            onSelectLens = onSelectLens,
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.FORMAT -> CaptureFormatSelectorSheet(
+            selectedFormat = defaultExportFormat,
+            onSelectFormat = onSelectExportFormat,
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.SIMPLE_VIDEO -> SimpleVideoGroupedSheet(
+            config = videoConfig,
+            videoControl = telemetry.videoControl,
+            desqueeze = monitorState.anamorphicDesqueeze,
+            effectiveCapabilities = effectiveVideoCapabilities,
+            onUpdateConfig = onUpdateVideoConfig,
+            onUpdateVideoControl = onUpdateVideoControl,
+            onSelectDesqueeze = { d -> onUpdateMonitorState(monitorState.copy(anamorphicDesqueeze = d)) },
+            onCapabilityClampNotice = onCapabilityClampNotice,
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.STUDIO_VIDEO_FORMAT -> StudioVideoFormatSheet(
+            config = videoConfig,
+            audioConfig = audioConfig,
+            videoControl = telemetry.videoControl,
+            effectiveCapabilities = effectiveVideoCapabilities,
+            onUpdateConfig = onUpdateVideoConfig,
+            onUpdateAudio = onUpdateAudioConfig,
+            onUpdateVideoControl = onUpdateVideoControl,
+            onCapabilityClampNotice = onCapabilityClampNotice,
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.STUDIO_VIDEO_COLOR -> StudioVideoColorSheet(
+            config = videoConfig,
+            logPreview = monitorState.logPreviewProfile,
+            lutMode = monitorState.monitorLutMode,
+            onUpdateConfig = onUpdateVideoConfig,
+            onSelectLogPreview = { lp -> onUpdateMonitorState(monitorState.copy(logPreviewProfile = lp)) },
+            onSelectLutMode = { lm -> onUpdateMonitorState(monitorState.copy(monitorLutMode = lm)) },
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.STUDIO_VIDEO_STAB -> StudioVideoStabilizationSheet(
+            videoControl = telemetry.videoControl,
+            onUpdateVideoControl = onUpdateVideoControl,
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.STUDIO_VIDEO_ANAMORPHIC -> StudioVideoAnamorphicSheet(
+            desqueeze = monitorState.anamorphicDesqueeze,
+            onSelectDesqueeze = { d -> onUpdateMonitorState(monitorState.copy(anamorphicDesqueeze = d)) },
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.PHOTO_SUBMODES,
+        ViewfinderSheetTarget.VIDEO_SUBMODES,
+        ViewfinderSheetTarget.STUDIO_SUBMODES -> ModeFamilySubModeSheet(
+            target = sheetTarget,
+            uiState = uiState,
+            onSelectPhotoSubMode = onSelectPhotoSubMode,
+            onSelectVideoSubMode = onSelectVideoSubMode,
+            onSelectStudioSubMode = onSelectStudioSubMode,
+            onDismiss = onDismiss
+        )
+
+        ViewfinderSheetTarget.NONE -> Unit
     }
 }
 
 @Composable
-private fun ManualParamPill(
-    title: String,
-    value: String,
-    selected: Boolean,
-    isManual: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+private fun QuickLookStripPanel(
+    selectedLook: QuickLookPreset,
+    lutStrength: Float,
+    onSelectLook: (QuickLookPreset) -> Unit,
+    onChangeStrength: (Float) -> Unit
 ) {
-    val border = when {
-        selected -> EmberfrostColors.EmberPrimary
-        isManual -> EmberfrostColors.EmberPrimary.copy(alpha = 0.55f)
-        else -> EmberfrostColors.HairlineBorder
-    }
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.16f) else EmberfrostColors.SurfaceElevated)
-            .border(1.dp, border, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 3.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-    ) {
-        Text(
-            text = title,
-            fontSize = 9.sp,
-            lineHeight = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            color = EmberfrostColors.TextMuted
-        )
-        Text(
-            text = value,
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            color = if (isManual || selected) EmberfrostColors.EmberPrimary else EmberfrostColors.TextPrimary,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun LensPill(
-    label: String,
-    selected: Boolean,
-    accent: Color = EmberfrostColors.EmberPrimary,
-    onClick: () -> Unit
-) {
-    Box(
         modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(if (selected) accent.copy(alpha = 0.24f) else Color.Transparent)
-            .border(1.dp, if (selected) accent else EmberfrostColors.HairlineBorder, CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(EmberfrostColors.SurfaceDark)
+            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Text(
-            text = label,
-            color = if (selected) accent else EmberfrostColors.TextSecondary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
-        )
-    }
-}
-
-@Composable
-private fun TelemetryBadge(
-    text: String,
-    accent: Color,
-    onClick: (() -> Unit)? = null
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 7.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = text,
-            color = accent,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun MonitorToggleChip(
-    label: String,
-    active: Boolean,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (active) accent.copy(alpha = 0.24f) else Color(0xAA0E131F))
-            .border(1.dp, if (active) accent else EmberfrostColors.HairlineBorder, RoundedCornerShape(7.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (active) accent else EmberfrostColors.TextSecondary,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QUICK_LOOKS.forEach { preset ->
+                val active = selectedLook.id == preset.id
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) Color(preset.accentHex).copy(alpha = 0.24f) else EmberfrostColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (active) Color(preset.accentHex) else EmberfrostColors.HairlineBorder,
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onSelectLook(preset) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = preset.label,
+                        color = if (active) Color(preset.accentHex) else EmberfrostColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+        if (selectedLook.id != "native") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Look ${(lutStrength * 100).toInt()}%", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = EmberfrostColors.TextSecondary)
+                Spacer(modifier = Modifier.width(8.dp))
+                Slider(
+                    value = lutStrength,
+                    onValueChange = onChangeStrength,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = EmberfrostColors.EmberPrimary,
+                        activeTrackColor = EmberfrostColors.EmberPrimary
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -1745,23 +1428,13 @@ private fun CameraPermissionScreen(onRequestCameraPermission: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "EmberFrost operates 100% offline with zero network permissions and zero generative pixel fill.",
+                text = "EmberFrost runs 100% offline with zero cloud uploads. Allow camera access to start shooting.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(16.dp))
             Button(onClick = onRequestCameraPermission) {
-                Text("Grant Camera Permission")
+                Text("Allow Camera")
             }
         }
-    }
-}
-
-private fun formatShutterNs(exposureNs: Long): String {
-    if (exposureNs <= 0L) return "1/100s"
-    return if (exposureNs >= 500_000_000L) {
-        "%.1fs".format(exposureNs / 1_000_000_000.0)
-    } else {
-        val denom = (1_000_000_000L / exposureNs).coerceAtLeast(1L)
-        "1/${denom}s"
     }
 }
