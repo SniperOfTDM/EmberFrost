@@ -112,10 +112,10 @@ object DarkroomPixelPipeline {
                         lg = max(0f, (lg - 0.08f * (1f - t)) / t)
                         lb = max(0f, (lb - 0.09f * (1f - t)) / t)
                     }
-                    val mapped = AgxReferenceMath.agxToneMapPixel(lr, lg, lb)
-                    r = DarkroomRecipeLutBaker.linearToSrgb(mapped[0])
-                    g = DarkroomRecipeLutBaker.linearToSrgb(mapped[1])
-                    b = DarkroomRecipeLutBaker.linearToSrgb(mapped[2])
+                    val mapped = AgxReferenceMath.tonemapLinearToSrgb(lr.toDouble(), lg.toDouble(), lb.toDouble())
+                    r = mapped.r.toFloat()
+                    g = mapped.g.toFloat()
+                    b = mapped.b.toFloat()
                 }
 
                 val graded = DarkroomRecipeLutBaker.sampleTrilinearRgba16f(bakedLut, lutSize, r, g, b)
