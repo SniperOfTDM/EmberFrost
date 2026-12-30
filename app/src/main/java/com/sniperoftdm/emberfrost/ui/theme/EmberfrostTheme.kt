@@ -22,7 +22,7 @@ object EmberfrostColors {
     val SurfaceGlass = Color(0xCC0A0F1A)
     val HairlineBorder = Color(0x2E94A3B8)
 
-    val EmberPrimary = Color(0xFFE86A33)
+    val EmberPrimary = Color(0xFFF27B43)
     val EmberGlow = Color(0xFFFF8C42)
     val FrostCyan = Color(0xFF38BDF8)
     val FrostDeep = Color(0xFF1D4ED8)
@@ -32,7 +32,7 @@ object EmberfrostColors {
 
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFFCBD5E1)
-    val TextMuted = Color(0xFF64748B)
+    val TextMuted = Color(0xFF94A3B8)
 }
 
 private val EmberfrostDarkScheme = darkColorScheme(
