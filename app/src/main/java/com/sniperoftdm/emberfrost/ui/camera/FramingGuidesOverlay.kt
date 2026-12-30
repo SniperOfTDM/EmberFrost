@@ -43,6 +43,8 @@ fun ViewfinderOpticalOverlays(
     tapFocusNormalized: Pair<Float, Float>?,
     aeLocked: Boolean,
     showFullGuides: Boolean,
+    simpleHorizonTickOnly: Boolean = false,
+    horizonTickEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -100,23 +102,41 @@ fun ViewfinderOpticalOverlays(
             }
         }
 
-        // N7 Horizon Level Reticle (always subtle & readable, even in Pure Viewfinder)
+        // N7 Horizon Level Reticle:
+        // In Simple Mode, only show a subtle center tick when |roll| > 2 degrees (no permanent brackets).
+        // In Studio Mode, show the full dual-axis precision horizon level.
         val cx = w * 0.5f
         val cy = h * 0.5f
-        val halfSpan = 56.dp.toPx()
-        val gap = 16.dp.toPx()
-        val horizonColor = if (isTiltedAlert) EmberfrostColors.EmberPrimary else EmberfrostColors.FrostCyan
+        if (horizonTickEnabled) {
+            if (simpleHorizonTickOnly) {
+                if (abs(rollDeg) > 2.0) {
+                    val subtleSpan = 28.dp.toPx()
+                    rotate(degrees = (-rollDeg).toFloat().coerceIn(-45f, 45f), pivot = Offset(cx, cy)) {
+                        drawLine(
+                            color = EmberfrostColors.AmberWarn.copy(alpha = 0.78f),
+                            start = Offset(cx - subtleSpan, cy),
+                            end = Offset(cx + subtleSpan, cy),
+                            strokeWidth = 2.dp.toPx()
+                        )
+                    }
+                }
+            } else {
+                val halfSpan = 56.dp.toPx()
+                val gap = 16.dp.toPx()
+                val horizonColor = if (isTiltedAlert) EmberfrostColors.EmberPrimary else EmberfrostColors.FrostCyan
 
-        // Fixed outer reference ticks
-        drawLine(Color.White.copy(alpha = 0.45f), Offset(cx - halfSpan - 14.dp.toPx(), cy), Offset(cx - halfSpan, cy), 1.5.dp.toPx())
-        drawLine(Color.White.copy(alpha = 0.45f), Offset(cx + halfSpan, cy), Offset(cx + halfSpan + 14.dp.toPx(), cy), 1.5.dp.toPx())
+                // Fixed outer reference ticks
+                drawLine(Color.White.copy(alpha = 0.45f), Offset(cx - halfSpan - 14.dp.toPx(), cy), Offset(cx - halfSpan, cy), 1.5.dp.toPx())
+                drawLine(Color.White.copy(alpha = 0.45f), Offset(cx + halfSpan, cy), Offset(cx + halfSpan + 14.dp.toPx(), cy), 1.5.dp.toPx())
 
-        // Rotating horizon indicator bar
-        rotate(degrees = (-rollDeg).toFloat().coerceIn(-45f, 45f), pivot = Offset(cx, cy)) {
-            drawLine(horizonColor, Offset(cx - halfSpan + 4.dp.toPx(), cy), Offset(cx - gap, cy), 2.5.dp.toPx())
-            drawLine(horizonColor, Offset(cx + gap, cy), Offset(cx + halfSpan - 4.dp.toPx(), cy), 2.5.dp.toPx())
-            if (abs(rollDeg) <= 0.5) {
-                drawCircle(EmberfrostColors.FrostCyan, radius = 3.dp.toPx(), center = Offset(cx, cy))
+                // Rotating horizon indicator bar
+                rotate(degrees = (-rollDeg).toFloat().coerceIn(-45f, 45f), pivot = Offset(cx, cy)) {
+                    drawLine(horizonColor, Offset(cx - halfSpan + 4.dp.toPx(), cy), Offset(cx - gap, cy), 2.5.dp.toPx())
+                    drawLine(horizonColor, Offset(cx + gap, cy), Offset(cx + halfSpan - 4.dp.toPx(), cy), 2.5.dp.toPx())
+                    if (abs(rollDeg) <= 0.5) {
+                        drawCircle(EmberfrostColors.FrostCyan, radius = 3.dp.toPx(), center = Offset(cx, cy))
+                    }
+                }
             }
         }
 
