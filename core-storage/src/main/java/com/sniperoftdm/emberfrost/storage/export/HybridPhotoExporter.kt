@@ -44,7 +44,8 @@ data class HybridExportOptions(
     val colorSpace: ExportColorSpace = ExportColorSpace.SRGB,
     val embedIntegrityProof: Boolean = true,
     val publishToSystemGallery: Boolean = true,
-    val relativeGalleryPath: String = DEFAULT_GALLERY_PATH
+    val relativeGalleryPath: String = DEFAULT_GALLERY_PATH,
+    val renderedThroughDarkroomGraph: Boolean = false
 ) {
     companion object {
         const val DEFAULT_GALLERY_PATH = "DCIM/EmberFrost"
@@ -66,7 +67,8 @@ data class HybridExportResult(
     val galleryDngEntry: PublishedMediaEntry? = null,
     val signedProof: SignedCaptureIntegrityProof? = null,
     val jpegSha256Hex: String? = null,
-    val dngSha256Hex: String? = null
+    val dngSha256Hex: String? = null,
+    val wasGraphRendered: Boolean = false
 )
 
 data class ExportedJpegVerificationReport(
@@ -223,6 +225,9 @@ class HybridPhotoExporter(
 
             val dst = ScenePacketPaths.exportJpgFile(packetDir)
             AtomicFileWriter.writeBytesAtomic(dst, finalJpegBytes)
+            if (options.renderedThroughDarkroomGraph) {
+                AtomicFileWriter.writeBytesAtomic(ScenePacketPaths.renderedExportJpgFile(packetDir), finalJpegBytes)
+            }
             localJpeg = dst
             jpegShaHex = Sha256Hasher.sha256Hex(finalJpegBytes)
 
@@ -266,7 +271,8 @@ class HybridPhotoExporter(
             galleryDngEntry = galleryDng,
             signedProof = signedProof,
             jpegSha256Hex = jpegShaHex,
-            dngSha256Hex = dngShaHex
+            dngSha256Hex = dngShaHex,
+            wasGraphRendered = options.renderedThroughDarkroomGraph
         )
     }
 
