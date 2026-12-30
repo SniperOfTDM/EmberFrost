@@ -66,6 +66,7 @@ import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaGuard
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
 import com.sniperoftdm.emberfrost.ui.EmberfrostUserPrefs
+import com.sniperoftdm.emberfrost.ui.camera.ViewfinderFriendlyLabels
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
 import com.sniperoftdm.emberfrost.video.VideoCodecOption
@@ -220,7 +221,7 @@ fun SettingsAndLabScreen(
                         ) { onUpdatePrefs(prefs.copy(hapticsEnabled = it)) }
                     }
 
-                    SettingsCard("Hybrid Export & Gallery Publishing (Q1)") {
+                    SettingsCard(ViewfinderFriendlyLabels.settingsExportHeading()) {
                         ExportFormat.entries.forEach { fmt ->
                             val selected = prefs.defaultExportFormat == fmt
                             Row(
@@ -255,7 +256,7 @@ fun SettingsAndLabScreen(
                         ) { onUpdatePrefs(prefs.copy(embedC2paIntegrityProof = it)) }
                     }
 
-                    SettingsCard("N6 Per-Lens Zero-Hunt Infinity Calibration") {
+                    SettingsCard("Per-Lens Infinity Focus Calibration") {
                         var mainCal by remember { mutableStateOf(calibrationStore.getInfinityDiopters("0")) }
                         Text(
                             text = "Main Lens (ID 0) D_inf_cal = ${"%.3f".format(mainCal)} diopters",
@@ -419,7 +420,7 @@ fun SettingsAndLabScreen(
                 }
 
                 SettingsSectionTab.MODELS_TIER -> {
-                    SettingsCard("A3 Hardware Memory Tier & R4 Thermal Monitor") {
+                    SettingsCard("${ViewfinderFriendlyLabels.plainNameForSpecCode("A3")} & ${ViewfinderFriendlyLabels.plainNameForSpecCode("R4")}") {
                         Text(tierReport.tier.displayName, color = EmberfrostColors.FrostCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = "Detected ~${tierReport.marketedRamGb} GB RAM · Available ${tierReport.availRamBytes / (1024L * 1024L)} MB",
@@ -481,7 +482,11 @@ fun SettingsAndLabScreen(
                 }
 
                 SettingsSectionTab.ROOT_TURBO -> {
-                    SettingsCard("Public Root Transparency & Safety Audit (Q3)") {
+                    var activeDdrSession by remember { mutableStateOf<com.sniperoftdm.emberfrost.root.DdrPinSession?>(null) }
+                    var rootActionStatus by remember { mutableStateOf<String?>(null) }
+                    val ddrGovernor = remember(shell) { DdrFrequencyGovernor(shell) }
+
+                    SettingsCard(ViewfinderFriendlyLabels.settingsRootAuditHeading()) {
                         Text(
                             text = "100% Optional · OFF by Default · Core App Never Needs Root",
                             color = EmberfrostColors.EmeraldOk,
@@ -505,7 +510,7 @@ fun SettingsAndLabScreen(
                         )
                     }
 
-                    SettingsCard("R7 Read-Only Hardware Telemetry (Zero Root Required)") {
+                    SettingsCard("Read-Only ${ViewfinderFriendlyLabels.plainNameForSpecCode("R7")} (Zero Root Required)") {
                         SettingSwitchRow(
                             title = "Show Telemetry Strip in Cinema HUD Pro",
                             subtitle = "Auto-hides any metric blocked by SELinux or absent on your SoC",
@@ -526,35 +531,82 @@ fun SettingsAndLabScreen(
                     SettingsCard("Optional Root Turbo Controls (Allowlisted & Reversible)") {
                         SettingSwitchRow(
                             title = "Master Root Turbo Opt-In",
-                            subtitle = "Must be explicitly enabled before any allowlisted helper below can activate",
-                            checked = prefs.rootSettings.masterOptInEnabled
+                            subtitle = if (suPresent) "Must be explicitly enabled before any allowlisted helper below can activate"
+                            else "Disabled: su binary not detected on this device (standard unrooted Android)",
+                            checked = prefs.rootSettings.masterOptInEnabled && suPresent,
+                            enabled = suPresent
                         ) { on ->
-                            onUpdatePrefs(prefs.copy(rootSettings = prefs.rootSettings.copy(masterOptInEnabled = on)))
+                            val nextRoot = prefs.rootSettings.copy(
+                                masterOptInEnabled = on,
+                                enableDdrFactoryPinningR1 = if (!on) false else prefs.rootSettings.enableDdrFactoryPinningR1
+                            )
+                            onUpdatePrefs(prefs.copy(rootSettings = nextRoot))
+                            if (!on) {
+                                activeDdrSession?.let { sess ->
+                                    ddrGovernor.restoreOriginalFrequency(sess)
+                                    activeDdrSession = null
+                                    rootActionStatus = "Restored original DDR frequency"
+                                }
+                            }
                         }
 
-                        if (prefs.rootSettings.masterOptInEnabled) {
+                        if (suPresent && prefs.rootSettings.masterOptInEnabled) {
+                            val canPinDdr = ddrNodes.isNotEmpty()
                             SettingSwitchRow(
-                                title = "R1 Factory DDR Frequency Pinning",
-                                subtitle = "Discovered ${ddrNodes.size} devfreq DDR nodes · Crash-watchdog auto-restores original min_freq",
-                                checked = prefs.rootSettings.enableDdrFactoryPinningR1
+                                title = ViewfinderFriendlyLabels.plainNameForSpecCode("R1"),
+                                subtitle = if (canPinDdr) {
+                                    "Discovered ${ddrNodes.size} devfreq DDR node(s) · Pins factory frequency with crash watchdog"
+                                } else {
+                                    "Disabled: no allowlisted devfreq DDR node exposed on this SoC"
+                                },
+                                checked = prefs.rootSettings.enableDdrFactoryPinningR1 && canPinDdr,
+                                enabled = canPinDdr
                             ) { on ->
-                                onUpdatePrefs(prefs.copy(rootSettings = prefs.rootSettings.copy(enableDdrFactoryPinningR1 = on)))
+                                val nextRoot = prefs.rootSettings.copy(enableDdrFactoryPinningR1 = on)
+                                onUpdatePrefs(prefs.copy(rootSettings = nextRoot))
+                                if (on && ddrNodes.isNotEmpty()) {
+                                    val node = ddrNodes.first()
+                                    val targetFreq = node.availableFrequenciesHz.maxOrNull() ?: node.currentMinFreqHz
+                                    val pinned = runCatching {
+                                        ddrGovernor.pinToFactoryFrequency(
+                                            node = node,
+                                            targetFrequencyHz = targetFreq,
+                                            settings = nextRoot,
+                                            appPid = android.os.Process.myPid(),
+                                            watchdogDir = File(context.cacheDir, "root_watchdog")
+                                        )
+                                    }.getOrNull()
+                                    activeDdrSession = pinned
+                                    rootActionStatus = if (pinned != null) {
+                                        "Pinned ${node.nodeName} to factory ${targetFreq / 1_000_000L} MHz (watchdog active)"
+                                    } else {
+                                        "DDR pin denied by shell/SELinux — reverted"
+                                    }
+                                } else {
+                                    activeDdrSession?.let { sess ->
+                                        ddrGovernor.restoreOriginalFrequency(sess)
+                                        activeDdrSession = null
+                                        rootActionStatus = "Restored ${sess.node.nodeName} to ${sess.originalMinFreqHz / 1_000_000L} MHz"
+                                    }
+                                }
                             }
 
                             SettingSwitchRow(
-                                title = "R2 Auxiliary Lens resetprop Whitelist",
-                                subtitle = "Reversible vendor.camera.aux.packagelist helper for locked aux tele/UW lenses",
-                                checked = prefs.rootSettings.enableAuxLensResetpropR2
-                            ) { on ->
-                                onUpdatePrefs(prefs.copy(rootSettings = prefs.rootSettings.copy(enableAuxLensResetpropR2 = on)))
-                            }
+                                title = ViewfinderFriendlyLabels.plainNameForSpecCode("R2"),
+                                subtitle = "Disabled in this build: requires persistent vendor camera HAL resetprop service",
+                                checked = false,
+                                enabled = false
+                            ) { }
 
                             SettingSwitchRow(
-                                title = "R3 Active-Capture-Only SCHED_FIFO",
-                                subtitle = "Camera2 & IMU threads ONLY during burst capture; never compute or ML workers",
-                                checked = prefs.rootSettings.enableActiveCaptureFifoR3
-                            ) { on ->
-                                onUpdatePrefs(prefs.copy(rootSettings = prefs.rootSettings.copy(enableActiveCaptureFifoR3 = on)))
+                                title = ViewfinderFriendlyLabels.plainNameForSpecCode("R3"),
+                                subtitle = "Disabled in this build: requires live capture thread TID bridge to native sched_setscheduler",
+                                checked = false,
+                                enabled = false
+                            ) { }
+
+                            rootActionStatus?.let { msg ->
+                                Text(msg, color = EmberfrostColors.FrostCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
@@ -684,6 +736,7 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -692,10 +745,15 @@ private fun SettingSwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = EmberfrostColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(
+                title,
+                color = if (enabled) EmberfrostColors.TextPrimary else EmberfrostColors.TextMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
             Text(subtitle, color = EmberfrostColors.TextMuted, fontSize = 10.sp)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 

@@ -1,5 +1,8 @@
 package com.sniperoftdm.emberfrost.ui.library
 
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipFilter
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipSidecarRecord
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
@@ -60,6 +65,7 @@ fun VideoClipVaultPanel(
     var hdrOnly by remember { mutableStateOf(false) }
     var selectedClipIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var inspectedClip by remember { mutableStateOf<VideoClipSidecarRecord?>(null) }
+    var playingVideoPath by remember { mutableStateOf<String?>(null) }
 
     val clips = remember(refreshTick, codecFilter, minFpsFilter, hdrOnly) {
         store.listClips(
@@ -147,6 +153,80 @@ fun VideoClipVaultPanel(
             }
         }
 
+        // Embedded Compose VideoView Player when a clip is playing
+        playingVideoPath?.let { path ->
+            val clipFile = File(path)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black)
+                    .border(1.dp, EmberfrostColors.EmberPrimary, RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PLAYING · ${clipFile.name}",
+                        color = EmberfrostColors.EmberPrimary,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "CLOSE PLAYER",
+                        color = EmberfrostColors.FrostCyan,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { playingVideoPath = null }
+                    )
+                }
+                if (clipFile.exists()) {
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                                setVideoURI(Uri.fromFile(clipFile))
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = false
+                                    start()
+                                }
+                                setOnErrorListener { _, what, extra ->
+                                    onMessage("Playback error ($what/$extra)")
+                                    true
+                                }
+                            }
+                        },
+                        update = { vv ->
+                            val targetUri = Uri.fromFile(clipFile)
+                            if (vv.tag != targetUri.toString()) {
+                                vv.tag = targetUri.toString()
+                                vv.setVideoURI(targetUri)
+                                vv.start()
+                            }
+                        }
+                    )
+                } else {
+                    Text(
+                        text = "Video file not found on disk: $path",
+                        color = EmberfrostColors.CrimsonClip,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
         // Metadata & Timeline Marker Inspector Card
         inspectedClip?.let { clip ->
             Column(
@@ -160,10 +240,34 @@ fun VideoClipVaultPanel(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(clip.displayName, color = EmberfrostColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text("Close", color = EmberfrostColors.FrostCyan, fontSize = 10.sp, modifier = Modifier.clickable { inspectedClip = null })
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(EmberfrostColors.EmberPrimary)
+                                .clickable { playingVideoPath = clip.filePath }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Play clip", tint = Color.Black, modifier = Modifier.size(14.dp))
+                            Text("Play", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (clip.proxyPath != null && File(clip.proxyPath!!).exists()) {
+                            Text(
+                                text = "Play 1080p Proxy",
+                                color = EmberfrostColors.FrostCyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { playingVideoPath = clip.proxyPath }
+                            )
+                        }
+                        Text("Close", color = EmberfrostColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.clickable { inspectedClip = null })
+                    }
                 }
                 clip.playbackToneMapNotice?.let { notice ->
                     Text(

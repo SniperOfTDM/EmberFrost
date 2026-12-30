@@ -1,10 +1,13 @@
 package com.sniperoftdm.emberfrost.ui.library
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,8 +29,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,21 +179,27 @@ fun VaultProUtilityDrawer(
             }
 
             VaultUtilityPanel.DUPLICATES -> {
-                val clusters = remember(entries) {
-                    val inputs = entries.take(120).map { e ->
-                        DuplicateCandidateInput(
-                            mediaId = e.id,
-                            displayName = e.displayName,
-                            dHash64 = (e.widthPx.toLong() shl 32) xor e.colorProfile.meanL.toRawBits().toLong(),
-                            colorProfile = e.colorProfile,
-                            sharpnessScore = (1f - e.colorProfile.flatAreaFraction) * 100f,
-                            sizeBytes = 4_000_000L
-                        )
+                val entryById = remember(entries) { entries.associateBy { it.id } }
+                val clusters by produceState(initialValue = emptyList(), key1 = entries) {
+                    value = withContext(Dispatchers.IO) {
+                        val inputs = entries.take(120).map { e ->
+                            val realSize = resolveRealFileSizeBytes(context, e.uriOrPath)
+                            val (realDHash, realSharp) = computeRealPixelDHashAndSharpness(context, e.uriOrPath)
+                                ?: (0L to ((1f - e.colorProfile.flatAreaFraction) * 100f))
+                            DuplicateCandidateInput(
+                                mediaId = e.id,
+                                displayName = e.displayName,
+                                dHash64 = realDHash,
+                                colorProfile = e.colorProfile,
+                                sharpnessScore = realSharp,
+                                sizeBytes = realSize
+                            )
+                        }
+                        DuplicateAndBestShotAnalyzer.findDuplicateClusters(inputs)
                     }
-                    DuplicateAndBestShotAnalyzer.findDuplicateClusters(inputs)
                 }
                 Text(
-                    text = "Found ${clusters.size} near-duplicate cluster(s) using OKLab + dHash sharpness scoring.",
+                    text = "Found ${clusters.size} near-duplicate cluster(s) using real pixel 64-bit dHash + Laplacian sharpness.",
                     color = EmberfrostColors.TextSecondary,
                     fontSize = 10.sp
                 )
@@ -203,7 +215,7 @@ fun VaultProUtilityDrawer(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Keep sharpest: ${cl.items.first().displayName}", color = EmberfrostColors.EmeraldOk, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${cl.items.size} shots · ~${cl.reclaimableBytes / (1024 * 1024)} MB reclaimable", color = EmberfrostColors.TextMuted, fontSize = 9.sp)
+                            Text("${cl.items.size} shots · ~${"%.1f".format(cl.reclaimableBytes / (1024.0 * 1024.0))} MB reclaimable", color = EmberfrostColors.TextMuted, fontSize = 9.sp)
                         }
                         Text(
                             text = "TRASH EXTRAS",
@@ -213,7 +225,8 @@ fun VaultProUtilityDrawer(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.clickable {
                                 cl.items.drop(1).forEach { dup ->
-                                    trashStore.moveToTrash(dup.mediaId, dup.displayName, dup.mediaId, dup.sizeBytes)
+                                    val path = entryById[dup.mediaId]?.uriOrPath ?: dup.mediaId
+                                    trashStore.moveToTrash(dup.mediaId, dup.displayName, path, dup.sizeBytes)
                                 }
                                 onMessage("Moved ${cl.items.size - 1} duplicate(s) to 30-day Recycle Bin")
                             }
@@ -341,4 +354,42 @@ fun VaultProUtilityDrawer(
             VaultUtilityPanel.NONE -> Unit
         }
     }
+}
+
+private fun resolveRealFileSizeBytes(context: Context, uriOrPath: String): Long {
+    if (uriOrPath.isBlank()) return 0L
+    if (!uriOrPath.startsWith("content://")) {
+        val f = File(uriOrPath)
+        return if (f.exists() && f.isFile) f.length() else 0L
+    }
+    return runCatching {
+        context.contentResolver.openAssetFileDescriptor(Uri.parse(uriOrPath), "r")?.use { afd ->
+            afd.length.coerceAtLeast(0L)
+        } ?: 0L
+    }.getOrDefault(0L)
+}
+
+private fun computeRealPixelDHashAndSharpness(context: Context, uriOrPath: String): Pair<Long, Float>? {
+    if (uriOrPath.isBlank()) return null
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+        val decoded: Bitmap = if (uriOrPath.startsWith("content://")) {
+            context.contentResolver.openInputStream(Uri.parse(uriOrPath))?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        } else {
+            val f = File(uriOrPath)
+            if (f.exists() && f.isFile) BitmapFactory.decodeFile(f.absolutePath, opts) else null
+        } ?: return null
+
+        val small = Bitmap.createScaledBitmap(decoded, 32, 32, true)
+        if (small !== decoded) decoded.recycle()
+        val pixels = IntArray(32 * 32)
+        small.getPixels(pixels, 0, 32, 0, 0, 32, 32)
+        small.recycle()
+
+        val hash = DuplicateAndBestShotAnalyzer.computeDHash64(pixels, 32, 32)
+        val sharp = DuplicateAndBestShotAnalyzer.computeThumbnailSharpness(pixels, 32, 32)
+        hash to sharp
+    }.getOrNull()
 }

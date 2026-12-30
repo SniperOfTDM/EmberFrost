@@ -284,6 +284,44 @@ object ViewfinderFriendlyLabels {
         hdrMode = VideoHdrMode.SDR_8BIT,
         bitratePreset = BitratePreset.MEDIUM
     )
+
+    /**
+     * Plain-language consumer names for internal spec codes across Darkroom, Vault, Astro, and Settings
+     * so users never have to decode raw M1/M2/N1/P1/A1 labels.
+     */
+    fun plainNameForSpecCode(code: String): String = when (code.trim().uppercase(Locale.US)) {
+        "M1" -> "HDR Merge"
+        "M2" -> "3D Color Looks"
+        "M3" -> "Lens Bokeh & Relight"
+        "M4" -> "Natural Detail"
+        "N1" -> "Sky Graduated ND"
+        "N2" -> "Focus Stacking"
+        "N3" -> "Motion Blur ND"
+        "N4" -> "Dehaze & Glare Reduce"
+        "N5" -> "Highlight Roll-Off"
+        "N6" -> "Night Stack"
+        "N7" -> "Sun & Astro Compass"
+        "P1" -> "Photo Integrity Proof"
+        "P4" -> "Pro RAW Multi-Frame"
+        "A1" -> "Offline AI Critique"
+        "A2" -> "Background Darkroom"
+        "A3" -> "Memory Tier Guard"
+        "A4" -> "Linear HDR Packet"
+        "Q1" -> "Export & Gallery"
+        "Q3" -> "Root Safety Audit"
+        "R1" -> "DDR Frequency Pinning"
+        "R2" -> "Aux Lens Whitelist"
+        "R3" -> "Capture Thread Priority"
+        "R4" -> "Thermal Monitor"
+        "R7" -> "Hardware Telemetry"
+        else -> code
+    }
+
+    fun darkroomMentorHeading(): String = "${plainNameForSpecCode("A1")} (Gemma 4 E2B)"
+    fun vaultIntegrityHeading(): String = "${plainNameForSpecCode("P1")} Verifier"
+    fun astroRadarHeading(): String = "${plainNameForSpecCode("N7")} Radar"
+    fun settingsExportHeading(): String = "${plainNameForSpecCode("Q1")} Publishing"
+    fun settingsRootAuditHeading(): String = "${plainNameForSpecCode("Q3")} & Transparency"
 }
 
 /**

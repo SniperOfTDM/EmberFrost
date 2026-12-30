@@ -187,8 +187,25 @@ class VaultTrashStore(
     fun emptyTrash(): List<TrashedMediaItem> {
         val db = load()
         val removed = db.items
+        removed.forEach { deleteBackedFilesIfLocal(it) }
         save(db.copy(items = emptyList()))
         return removed
+    }
+
+    private fun deleteBackedFilesIfLocal(item: TrashedMediaItem) {
+        if (item.originalPathOrUri.isNotBlank() && !item.originalPathOrUri.startsWith("content://")) {
+            val f = File(item.originalPathOrUri)
+            if (f.exists() && f.isFile) {
+                runCatching { f.delete() }
+            }
+        }
+        val proxy = item.proxyPath
+        if (!proxy.isNullOrBlank() && !proxy.startsWith("content://")) {
+            val pf = File(proxy)
+            if (pf.exists() && pf.isFile) {
+                runCatching { pf.delete() }
+            }
+        }
     }
 
     private fun enforceRetentionAndStorageCap(
@@ -205,6 +222,8 @@ class VaultTrashStore(
             total -= oldest.sizeBytes
             fifoEvicted.add(oldest)
         }
+        expired.forEach { deleteBackedFilesIfLocal(it) }
+        fifoEvicted.forEach { deleteBackedFilesIfLocal(it) }
         save(db.copy(items = sortedOldestFirst, retentionDays = retentionDays, maxStorageBytes = maxStorageBytes))
         return TrashEvictionReport(
             expiredPurged = expired,

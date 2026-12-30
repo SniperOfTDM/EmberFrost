@@ -64,6 +64,7 @@ import com.sniperoftdm.emberfrost.storage.integrity.CaptureMetadataForProof
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketPaths
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
+import com.sniperoftdm.emberfrost.ui.camera.ViewfinderFriendlyLabels
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -382,7 +383,7 @@ fun DarkroomMentorCritiquePanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("A1 Local Multimodal Mentor (Gemma 4 E2B)", color = EmberfrostColors.FrostCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(ViewfinderFriendlyLabels.darkroomMentorHeading(), color = EmberfrostColors.FrostCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Text(tierReport.tier.displayName, color = EmberfrostColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
 

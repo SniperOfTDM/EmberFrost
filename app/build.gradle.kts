@@ -25,11 +25,50 @@ android {
         vectorDrawables.useSupportLibrary = true
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("EMBERFROST_KEYSTORE_PATH")
+            ?: findProperty("emberfrost.keystorePath")?.toString()
+        val ksPass = System.getenv("EMBERFROST_KEYSTORE_PASSWORD")
+            ?: findProperty("emberfrost.keystorePassword")?.toString()
+        val ksAlias = System.getenv("EMBERFROST_KEY_ALIAS")
+            ?: findProperty("emberfrost.keyAlias")?.toString()
+        val ksKeyPass = System.getenv("EMBERFROST_KEY_PASSWORD")
+            ?: findProperty("emberfrost.keyPassword")?.toString()
+
+        create("release") {
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists() &&
+                !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
+            ) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            val releaseSign = signingConfigs.getByName("release")
+            val hasReleaseKeystore = releaseSign.storeFile?.exists() == true
+            if (hasReleaseKeystore) {
+                signingConfig = releaseSign
+            } else {
+                val isCi = System.getenv("CI")?.equals("true", ignoreCase = true) == true
+                if (isCi) {
+                    throw org.gradle.api.GradleException(
+                        "Missing release keystore in CI! Set EMBERFROST_KEYSTORE_PATH, EMBERFROST_KEYSTORE_PASSWORD, EMBERFROST_KEY_ALIAS, EMBERFROST_KEY_PASSWORD."
+                    )
+                } else {
+                    logger.warn(
+                        "WARNING: Release keystore not configured (EMBERFROST_KEYSTORE_PATH missing). " +
+                            "Leaving release APK unsigned/debug-fallback for local verification only — NEVER ship as production-signed."
+                    )
+                    signingConfig = signingConfigs.getByName("debug")
+                }
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

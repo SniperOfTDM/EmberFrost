@@ -75,6 +75,7 @@ import com.sniperoftdm.emberfrost.storage.packet.ScenePacketPaths
 import com.sniperoftdm.emberfrost.storage.vault.SmartBookmarkCategory
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
+import com.sniperoftdm.emberfrost.ui.camera.ViewfinderFriendlyLabels
 import com.sniperoftdm.emberfrost.ui.components.SplitCurtainHandleOverlay
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
@@ -377,7 +378,7 @@ fun VaultPhotoDetailScreen(
                     }
 
                     InspectorDrawer.P1_PROOF -> {
-                        Text("P1 Capture Integrity & C2PA JUMBF Verifier", color = EmberfrostColors.EmeraldOk, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(ViewfinderFriendlyLabels.vaultIntegrityHeading(), color = EmberfrostColors.EmeraldOk, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         val rep = verificationReport
                         if (rep == null || !rep.hasEmbeddedProof) {
                             Text(
