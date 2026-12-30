@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.sniperoftdm.emberfrost.gl.DarkroomGlGraph
 import com.sniperoftdm.emberfrost.gl.DarkroomRenderConfig
+import com.sniperoftdm.emberfrost.storage.editor.CustomLutStore
+import com.sniperoftdm.emberfrost.storage.editor.DarkroomPixelPipeline
+import com.sniperoftdm.emberfrost.storage.editor.DarkroomRecipeLutBaker
 import com.sniperoftdm.emberfrost.storage.editor.EditRecipe
 import com.sniperoftdm.emberfrost.storage.editor.ScenePacketRecipeStore
 import com.sniperoftdm.emberfrost.storage.efhdr.EfhdrDecoder
@@ -40,12 +43,40 @@ class TiledDarkroomStageHandlers(
     override suspend fun runTiledGlRender(job: DarkroomJobSpec) {
         val packetDir = job.packetDir
         val efhdrFile = ScenePacketPaths.linearHdrFile(packetDir)
-        if (!efhdrFile.exists()) return
+        val fallbackSrcJpg = ScenePacketPaths.exportJpgFile(packetDir)
+        if (!efhdrFile.exists() && !fallbackSrcJpg.exists()) return
 
-        val decoded = EfhdrDecoder.decode(efhdrFile.readBytes())
-        val width = decoded.header.width
-        val height = decoded.header.height
-        val rgba16f = expandRgb16fToRgba16f(decoded.rgb16f, width, height)
+        val recipe = ScenePacketRecipeStore.loadOrDefault(packetDir)
+        val customLut = recipe.lutAssetId?.let { id ->
+            lutLoader(id) ?: CustomLutStore.loadFromPacketOrMemory(packetDir, id)
+        }
+        val bakedRecipeLut = if (DarkroomRecipeLutBaker.needsColorLutBake(recipe, customLut?.second)) {
+            DarkroomRecipeLutBaker.DEFAULT_LUT_SIZE to DarkroomRecipeLutBaker.bakeRecipeLutRgba16f(
+                recipe = recipe,
+                lutSize = DarkroomRecipeLutBaker.DEFAULT_LUT_SIZE,
+                includeExposureInLut = false,
+                baseCustomLutRgba16f = customLut?.second,
+                baseCustomLutSize = customLut?.first ?: DarkroomRecipeLutBaker.DEFAULT_LUT_SIZE
+            )
+        } else customLut
+
+        val width: Int
+        val height: Int
+        val rgba16f: ShortArray
+        if (efhdrFile.exists()) {
+            val decoded = EfhdrDecoder.decode(efhdrFile.readBytes())
+            width = decoded.header.width
+            height = decoded.header.height
+            rgba16f = expandRgb16fToRgba16f(decoded.rgb16f, width, height)
+        } else {
+            val bmp = android.graphics.BitmapFactory.decodeFile(fallbackSrcJpg.absolutePath) ?: return
+            width = bmp.width
+            height = bmp.height
+            val buf = ByteBuffer.allocate(width * height * 4)
+            bmp.copyPixelsToBuffer(buf)
+            bmp.recycle()
+            rgba16f = DarkroomPixelPipeline.rgba8ToLinearRgba16f(buf.array(), width, height)
+        }
 
         val depthFile = ScenePacketPaths.depth16File(packetDir)
         val depthFloats = if (depthFile.exists()) {
@@ -57,8 +88,10 @@ class TiledDarkroomStageHandlers(
             runCatching { packMasksForGl(Masks8BinaryCodec.decode(masksFile.readBytes())) }.getOrNull()
         } else null
 
-        val recipe = ScenePacketRecipeStore.loadOrDefault(packetDir)
-        val config = buildRenderConfig(recipe, lutLoader)
+        val config = buildRenderConfig(recipe) { bakedRecipeLut }.copy(
+            lutStrength = if (bakedRecipeLut != null) 1.0f else 0.0f,
+            softProofMode = recipe.softProofTarget.ordinal
+        )
 
         // Runs full tiled 256x256 offscreen GLES 3.2 pipeline and tears down EGL before returning
         val rgba8 = DarkroomGlGraph(context).renderOffscreenToRgba8(
