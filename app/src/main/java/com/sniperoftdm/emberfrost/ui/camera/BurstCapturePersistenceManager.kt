@@ -1,8 +1,11 @@
 package com.sniperoftdm.emberfrost.ui.camera
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.sniperoftdm.emberfrost.BuildConfig
 import com.sniperoftdm.emberfrost.camera.CapturedBurstArtifact
+import com.sniperoftdm.emberfrost.camera.ComputationalBurstFusionEngine
+import com.sniperoftdm.emberfrost.nativecore.EmberfrostNative
 import com.sniperoftdm.emberfrost.storage.editor.EditRecipe
 import com.sniperoftdm.emberfrost.storage.editor.ScenePacketRecipeStore
 import com.sniperoftdm.emberfrost.storage.export.AndroidMediaStorePublisher
@@ -14,6 +17,7 @@ import com.sniperoftdm.emberfrost.storage.integrity.CaptureIntegrityProofService
 import com.sniperoftdm.emberfrost.storage.integrity.CaptureMetadataForProof
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.packet.SceneTelemetryRecord
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -25,7 +29,9 @@ data class SavedCaptureResult(
     val summaryMessage: String,
     val savedJpegPath: String?,
     val savedDngPath: String?,
-    val publishedToGallery: Boolean
+    val publishedToGallery: Boolean,
+    val mergedBadge: String? = null,
+    val efhdrWritten: Boolean = false
 )
 
 /**
@@ -51,20 +57,36 @@ object BurstCapturePersistenceManager {
         val shortUid = UUID.randomUUID().toString().replace("-", "").take(6)
         val sceneId = "${artifact.mode.shortLabel.lowercase(Locale.US).replace("-", "")}_${artifact.utcEpochMs % 100000}_$shortUid"
 
+        // Stage 1: Run C++20 multi-frame computational fusion whenever >= 2 RAW frames were collected.
+        // Single-frame JPEG + DNG path stays completely untouched when collectedRawFrames.size <= 1.
+        val fusionResult = if (artifact.collectedRawFrames.size >= 2) {
+            runCatching {
+                val cap = artifact.lensProfile.capabilities
+                val fxPx = cap.intrinsicCalibration?.getOrNull(0)?.toDouble()
+                    ?: ((cap.focalLengthMm / cap.sensorPhysicalWidthMm) * (cap.rawSize?.width ?: cap.previewSize.width)).toDouble()
+                ComputationalBurstFusionEngine.fuseBurst(
+                    mode = artifact.mode,
+                    frames = artifact.collectedRawFrames,
+                    fxPx = fxPx
+                )
+            }.getOrNull()
+        } else null
+
+        val gyroVar = artifact.omegaRmsRadPerSec * artifact.omegaRmsRadPerSec
         val telemetry = SceneTelemetryRecord(
             sceneId = sceneId,
             cameraId = artifact.lensProfile.cameraId,
             captureUtcIso = UTC_FMT.format(Instant.ofEpochMilli(artifact.utcEpochMs)),
-            widthPx = artifact.widthPx,
-            heightPx = artifact.heightPx,
-            frameCount = artifact.frameCount,
+            widthPx = fusionResult?.width ?: artifact.widthPx,
+            heightPx = fusionResult?.height ?: artifact.heightPx,
+            frameCount = fusionResult?.framesMerged ?: artifact.frameCount,
             exposureTimesNs = artifact.exposureTimesNs,
             isos = artifact.isos,
             focusDistancesDiopters = artifact.focusDistancesDiopters,
-            gyroVarianceRad2PerSec2 = 0.0002,
+            gyroVarianceRad2PerSec2 = gyroVar,
             tiltDeg = artifact.tiltDeg,
             backlightEv = 0.0,
-            clippedPct = 0.0,
+            clippedPct = artifact.clippedPct,
             lookMatchPct = 100.0,
             softwareVersion = BuildConfig.VERSION_NAME,
             integrityProofJson = if (embedC2paProof) "embedded_c2pa_app11" else null
@@ -77,7 +99,33 @@ object BurstCapturePersistenceManager {
         )
         ScenePacketRecipeStore.saveAtomic(packetDir, initialRecipe)
 
-        val jpeg = artifact.jpegBytes
+        // Write linear float16 radiance into ScenePacket (linear_hdr.efhdr) and render tone-mapped JPEG
+        var efhdrWritten = false
+        var finalJpegBytes = artifact.jpegBytes
+        if (fusionResult != null) {
+            runCatching {
+                val halfRgb = EmberfrostNative.float32ToFloat16Array(fusionResult.linearRgb)
+                if (halfRgb != null && halfRgb.size == fusionResult.width * fusionResult.height * 3) {
+                    packetStore.writeLinearHdrAtomic(packetDir, halfRgb, fusionResult.width, fusionResult.height)
+                    efhdrWritten = true
+                }
+            }
+            runCatching {
+                val argb = ComputationalBurstFusionEngine.toneMapLinearRgbToArgb8888WithDither(
+                    fusionResult.linearRgb, fusionResult.width, fusionResult.height
+                )
+                val bmp = Bitmap.createBitmap(argb, fusionResult.width, fusionResult.height, Bitmap.Config.ARGB_8888)
+                val baos = ByteArrayOutputStream(1024 * 1024)
+                bmp.compress(Bitmap.CompressFormat.JPEG, 95, baos)
+                bmp.recycle()
+                val encoded = baos.toByteArray()
+                if (encoded.size >= 4) {
+                    finalJpegBytes = encoded
+                }
+            }
+        }
+
+        val jpeg = finalJpegBytes
         val dng = artifact.dngBytes
         val hasJpeg = jpeg != null && jpeg.size >= 4
         val hasDng = dng != null && dng.isNotEmpty()
@@ -107,14 +155,14 @@ object BurstCapturePersistenceManager {
                 embedIntegrityProof = embedC2paProof && proofService != null,
                 publishToSystemGallery = publishToGallery
             ),
-            jpegBytes = artifact.jpegBytes,
+            jpegBytes = finalJpegBytes,
             rawDngBytes = artifact.dngBytes,
             captureMetadata = CaptureMetadataForProof(
-                frameCount = artifact.frameCount,
+                frameCount = fusionResult?.framesMerged ?: artifact.frameCount,
                 perFrameExposureNs = artifact.exposureTimesNs,
                 perFrameIso = artifact.isos,
                 perFrameFocusDiopters = artifact.focusDistancesDiopters,
-                gyroVarianceRad2PerSec2 = 0.0002,
+                gyroVarianceRad2PerSec2 = gyroVar,
                 softwareVersion = BuildConfig.VERSION_NAME
             ),
             recipe = initialRecipe,
@@ -123,6 +171,8 @@ object BurstCapturePersistenceManager {
         )
 
         val savedParts = buildList {
+            if (fusionResult != null) add(fusionResult.recipeLabel)
+            if (efhdrWritten) add(".efhdr")
             if (exportResult.localJpegFile != null) add(if (exportResult.signedProof != null) "JPEG+C2PA" else "JPEG")
             if (exportResult.localDngFile != null) add("16-bit DNG")
         }
@@ -135,7 +185,9 @@ object BurstCapturePersistenceManager {
             summaryMessage = "Saved ${savedParts.joinToString(" + ")}$galleryTag",
             savedJpegPath = exportResult.localJpegFile?.absolutePath,
             savedDngPath = exportResult.localDngFile?.absolutePath,
-            publishedToGallery = exportResult.galleryJpegEntry != null || exportResult.galleryDngEntry != null
+            publishedToGallery = exportResult.galleryJpegEntry != null || exportResult.galleryDngEntry != null,
+            mergedBadge = fusionResult?.recipeLabel,
+            efhdrWritten = efhdrWritten
         )
     }
 }

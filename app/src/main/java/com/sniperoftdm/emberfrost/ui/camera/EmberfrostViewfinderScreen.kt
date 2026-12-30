@@ -220,6 +220,7 @@ fun EmberfrostViewfinderScreen(
     var rackFocusPreset by remember { mutableStateOf(AfRackFocusPreset()) }
     var rackPullProgress by remember { mutableStateOf<Float?>(null) }
     var wbEyedropperActive by remember { mutableStateOf(false) }
+    var lastMergedChip by remember { mutableStateOf<String?>(null) }
     var lightTrailMode by remember { mutableStateOf<LightTrailCompositeMode?>(null) }
 
     // Cinema Video Recording State (100% offline Camera2 -> MediaCodec + Pro Audio + ISOBMFF tmcd)
@@ -331,6 +332,9 @@ fun EmberfrostViewfinderScreen(
                 }
                 if (saved != null) {
                     savedToastMessage = saved.summaryMessage
+                    if (saved.mergedBadge != null) {
+                        lastMergedChip = saved.mergedBadge
+                    }
                     saved.savedJpegPath?.let { path ->
                         withContext(Dispatchers.IO) {
                             runCatching {
@@ -599,8 +603,9 @@ fun EmberfrostViewfinderScreen(
                                 val nx = (offset.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
                                 val ny = (offset.y / size.height.toFloat()).coerceIn(0.05f, 0.95f)
                                 if (wbEyedropperActive) {
-                                    val sol = cameraController.applyWbEyedropperSample(0.62f, 0.56f, 0.52f)
-                                    savedToastMessage = "WB Picked: ${sol.kelvin}K (${"%+.2f".format(sol.duvTint)} tint)"
+                                    val sampled = cameraController.sampleWbPatchAt(nx, ny)
+                                    val sol = cameraController.applyWbEyedropperSample(sampled[0], sampled[1], sampled[2])
+                                    savedToastMessage = "WB Picked (${"%.2f".format(sampled[0])},${"%.2f".format(sampled[1])},${"%.2f".format(sampled[2])}): ${sol.kelvin}K (${"%+.2f".format(sol.duvTint)} tint)"
                                     wbEyedropperActive = false
                                 } else {
                                     tapFocusPoint = Pair(nx, ny)
@@ -697,6 +702,28 @@ fun EmberfrostViewfinderScreen(
                         }
                     }
                 )
+            }
+
+            // Live Computational Merge Progress Chip ("MERGED 3/12", project-camera pattern)
+            val activeMergeChip = telemetry.mergedProgressChip ?: lastMergedChip
+            if (activeMergeChip != null && !isRecActive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xC806080D))
+                        .border(1.dp, EmberfrostColors.FrostCyan.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = activeMergeChip,
+                        color = EmberfrostColors.FrostCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
 
             // Live Sensor Clipping Map readout pill (when enabled in Monitor drawer)

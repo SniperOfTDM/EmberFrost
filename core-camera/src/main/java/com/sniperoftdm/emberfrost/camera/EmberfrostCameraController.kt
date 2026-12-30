@@ -56,7 +56,10 @@ data class CapturedBurstArtifact(
     val isos: List<Int>,
     val focusDistancesDiopters: List<Float>,
     val tiltDeg: Double,
-    val utcEpochMs: Long = System.currentTimeMillis()
+    val utcEpochMs: Long = System.currentTimeMillis(),
+    val collectedRawFrames: List<CollectedRawFrame> = emptyList(),
+    val clippedPct: Double = 0.0,
+    val omegaRmsRadPerSec: Double = 0.0
 )
 
 data class LiveTelemetryState(
@@ -83,6 +86,7 @@ data class LiveTelemetryState(
     val latestLumaSample64x48: ByteArray? = null,
     val infinityLock: InfinityLockConfig = InfinityLockConfig(),
     val burstProgressFraction: Float? = null,
+    val mergedProgressChip: String? = null,
     val isRawCaptureActive: Boolean = false,
     val isVideoSessionActive: Boolean = false,
     val videoControl: VideoExposureControlState = VideoExposureControlState(),
@@ -135,6 +139,17 @@ class EmberfrostCameraController(
     private val sessionGeneration = AtomicLong(0L)
     private var imuBuffer: ImuSyncBuffer = ImuSyncBuffer(isRealtimeCameraClock = true)
     private var prevAnalyzerY: ByteArray? = null
+    private val yuvSampleLock = Any()
+    private var lastAnalyzerY: ByteArray? = null
+    private var lastAnalyzerU: ByteArray? = null
+    private var lastAnalyzerV: ByteArray? = null
+    private var lastAnalyzerW: Int = 0
+    private var lastAnalyzerH: Int = 0
+    private var lastAnalyzerURowStride: Int = 0
+    private var lastAnalyzerUPixelStride: Int = 1
+    private var lastAnalyzerVRowStride: Int = 0
+    private var lastAnalyzerVPixelStride: Int = 1
+    private val rawBurstCollector = RawBurstCollector(maxBurstFrames = 16)
     private val focusQualityMeter = ContrastAfQualityMeter()
 
     fun setMeteringMode(mode: MeteringMode) {
@@ -171,6 +186,28 @@ class EmberfrostCameraController(
             it.copy(
                 infinityLockEnabled = false,
                 manualFocusDiopters = diopters.coerceIn(0f, maxD)
+            )
+        }
+    }
+
+    /** Samples a real 9x9 block from the latest 640x480 YUV preview at normalized tap (nx, ny) -> [r, g, b] in 0..1. */
+    fun sampleWbPatchAt(normX: Float, normY: Float): FloatArray {
+        synchronized(yuvSampleLock) {
+            val y = lastAnalyzerY ?: return floatArrayOf(0.5f, 0.5f, 0.5f)
+            val u = lastAnalyzerU ?: return floatArrayOf(0.5f, 0.5f, 0.5f)
+            val v = lastAnalyzerV ?: return floatArrayOf(0.5f, 0.5f, 0.5f)
+            return sampleYuv9x9BlockRgb(
+                yBytes = y,
+                uBytes = u,
+                vBytes = v,
+                width = lastAnalyzerW,
+                height = lastAnalyzerH,
+                uRowStride = lastAnalyzerURowStride,
+                uPixelStride = lastAnalyzerUPixelStride,
+                vRowStride = lastAnalyzerVRowStride,
+                vPixelStride = lastAnalyzerVPixelStride,
+                normX = normX,
+                normY = normY
             )
         }
     }
@@ -931,6 +968,15 @@ class EmberfrostCameraController(
         // Release any stale pending RAW image from an interrupted previous burst
         synchronized(assemblyLock) {
             runCatching { activeBurst?.pendingRawImage?.close() }
+            if (rawSurf != null && lens.capabilities.rawSize != null) {
+                rawBurstCollector.beginBurst(
+                    width = lens.capabilities.rawSize.width,
+                    height = lens.capabilities.rawSize.height,
+                    expectedFrames = plan.directives.size.coerceAtLeast(1)
+                )
+            } else {
+                rawBurstCollector.resetForNextBurst()
+            }
             activeBurst = PendingBurstAssembly(
                 mode = plan.mode,
                 lens = lens,
@@ -1022,6 +1068,8 @@ class EmberfrostCameraController(
     private fun handleCapturedRawImage(img: Image) {
         val ts = img.timestamp
         var keepImageOpen = false
+        var collectedCountNow = 0
+        var expectedNow = 1
         synchronized(assemblyLock) {
             val burst = activeBurst
             val result = synchronized(latestResults) { latestResults[ts] }
@@ -1030,19 +1078,55 @@ class EmberfrostCameraController(
             if (result != null && chars != null) {
                 val extracted = MaxQualityCaptureRequestFactory.extractRawMetadata(result, chars)
                 onRawBurstFrameCaptured?.invoke(img, extracted, result)
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
+                val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
+                val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
+                val imuTs = imuBuffer.cameraToImuTimestampNs(ts)
+                val shakeRad = if (imuTs != null) imuBuffer.integrateShakeAngleRad(imuTs - expNs, imuTs) else 0.0
+
+                // Collect EVERY RAW frame into reused pool buffers (frames 2..N are NEVER discarded!)
+                rawBurstCollector.collectFromImage(img, iso, expNs, focus, extracted, shakeRad)
+                collectedCountNow = rawBurstCollector.collectedCount()
+                expectedNow = burst?.expectedFrames ?: 1
+
                 if (burst != null && burst.dngBytes == null) {
                     burst.rawMetadata = extracted
                     burst.dngBytes = encodeDngSafely(chars, result, img, burst.lens)
+                    // Update RAW histogram & RAW clipping telemetry from reference RAW frame
+                    rawBurstCollector.snapshotCollectedFrames().firstOrNull()?.let { refRaw ->
+                        val (rawHist, rawClip) = LiveHistogramSnapshot.fromRaw16(
+                            rawPixels = refRaw.rawCfa,
+                            width = refRaw.width,
+                            height = refRaw.height,
+                            whiteLevel = extracted.whiteLevel.toInt().coerceAtLeast(255),
+                            blackLevel = extracted.dynamicBlackLevel4.average().toInt().coerceAtLeast(0),
+                            stride = 8
+                        )
+                        _telemetry.value = _telemetry.value.copy(rawHistogram = rawHist, clippingStats = rawClip)
+                    }
                 }
-            } else if (burst != null && burst.dngBytes == null && burst.pendingRawImage == null) {
-                // Image arrived slightly before TotalCaptureResult: hold this single frame until result arrives
-                burst.pendingRawImage = img
-                burst.pendingRawTimestamp = ts
-                keepImageOpen = true
+            } else if (burst != null) {
+                // Image arrived slightly before TotalCaptureResult: copy into pool immediately so ImageReader never stalls
+                val iso = _telemetry.value.lastIso
+                val expNs = _telemetry.value.lastExposureNs
+                val focus = _telemetry.value.lastFocusDistanceDiopters
+                rawBurstCollector.collectFromImage(img, iso, expNs, focus, null, 0.0)
+                collectedCountNow = rawBurstCollector.collectedCount()
+                expectedNow = burst.expectedFrames
+                if (burst.dngBytes == null && burst.pendingRawImage == null) {
+                    burst.pendingRawImage = img
+                    burst.pendingRawTimestamp = ts
+                    keepImageOpen = true
+                }
             }
         }
         if (!keepImageOpen) {
             runCatching { img.close() }
+        }
+        if (collectedCountNow > 0 && expectedNow > 1) {
+            _telemetry.value = _telemetry.value.copy(
+                mergedProgressChip = "MERGED $collectedCountNow/$expectedNow"
+            )
         }
         finalizePendingBurstIfReady(forceEmit = false)
     }
@@ -1108,19 +1192,24 @@ class EmberfrostCameraController(
             burst.pendingRawImage = null
 
             val cap = burst.lens.capabilities
+            val rawFrames = rawBurstCollector.snapshotCollectedFrames()
+            val tState = _telemetry.value
             CapturedBurstArtifact(
                 jpegBytes = burst.jpegBytes,
                 dngBytes = burst.dngBytes,
                 rawMetadata = burst.rawMetadata,
                 mode = burst.mode,
                 lensProfile = burst.lens,
-                frameCount = burst.completedFrames.coerceAtLeast(1),
+                frameCount = maxOf(burst.completedFrames, rawFrames.size).coerceAtLeast(1),
                 widthPx = cap.jpegSize.width,
                 heightPx = cap.jpegSize.height,
-                exposureTimesNs = burst.exposureTimesNs.ifEmpty { listOf(_telemetry.value.lastExposureNs) },
-                isos = burst.isos.ifEmpty { listOf(_telemetry.value.lastIso) },
+                exposureTimesNs = burst.exposureTimesNs.ifEmpty { listOf(tState.lastExposureNs) },
+                isos = burst.isos.ifEmpty { listOf(tState.lastIso) },
                 focusDistancesDiopters = burst.focusDiopters.ifEmpty { listOf(0f) },
-                tiltDeg = burst.tiltDeg
+                tiltDeg = burst.tiltDeg,
+                collectedRawFrames = rawFrames,
+                clippedPct = maxOf(tState.clippingStats.redClipPct, tState.clippingStats.greenClipPct, tState.clippingStats.blueClipPct),
+                omegaRmsRadPerSec = tState.omegaRmsRadPerSec
             )
         }
 
@@ -1159,6 +1248,17 @@ class EmberfrostCameraController(
             val vPlane = image.planes[2]
             val uBytes = extractPlaneRawBytes(uPlane)
             val vBytes = extractPlaneRawBytes(vPlane)
+            synchronized(yuvSampleLock) {
+                lastAnalyzerY = yBytes
+                lastAnalyzerU = uBytes
+                lastAnalyzerV = vBytes
+                lastAnalyzerW = w
+                lastAnalyzerH = h
+                lastAnalyzerURowStride = uPlane.rowStride
+                lastAnalyzerUPixelStride = uPlane.pixelStride
+                lastAnalyzerVRowStride = vPlane.rowStride
+                lastAnalyzerVPixelStride = vPlane.pixelStride
+            }
             SensorClippingStats.fromYuv420Planes(
                 yBytes = yBytes,
                 uBytes = uBytes,
@@ -1348,5 +1448,64 @@ class EmberfrostCameraController(
     suspend fun awaitCameraClosed() {
         stop()
         closedSignal?.await()
+    }
+
+    companion object {
+        /**
+         * Pure JVM-testable 9x9 YUV_420_888 block averager for White Balance eyedropper sampling.
+         * Returns normalized [R, G, B] in [0.0..1.0].
+         */
+        fun sampleYuv9x9BlockRgb(
+            yBytes: ByteArray,
+            uBytes: ByteArray,
+            vBytes: ByteArray,
+            width: Int,
+            height: Int,
+            uRowStride: Int,
+            uPixelStride: Int,
+            vRowStride: Int,
+            vPixelStride: Int,
+            normX: Float,
+            normY: Float
+        ): FloatArray {
+            if (width <= 0 || height <= 0 || yBytes.size < width * height) {
+                return floatArrayOf(0.5f, 0.5f, 0.5f)
+            }
+            val cx = (normX.coerceIn(0f, 1f) * (width - 1)).toInt()
+            val cy = (normY.coerceIn(0f, 1f) * (height - 1)).toInt()
+            var sumR = 0.0
+            var sumG = 0.0
+            var sumB = 0.0
+            var count = 0
+            for (dy in -4..4) {
+                val py = (cy + dy).coerceIn(0, height - 1)
+                val yRow = py * width
+                val uvY = py shr 1
+                val uRow = uvY * uRowStride
+                val vRow = uvY * vRowStride
+                for (dx in -4..4) {
+                    val px = (cx + dx).coerceIn(0, width - 1)
+                    val yVal = yBytes[yRow + px].toInt() and 0xFF
+                    val uvX = px shr 1
+                    val uIdx = uRow + uvX * uPixelStride
+                    val vIdx = vRow + uvX * vPixelStride
+                    val uVal = if (uIdx in uBytes.indices) (uBytes[uIdx].toInt() and 0xFF) - 128 else 0
+                    val vVal = if (vIdx in vBytes.indices) (vBytes[vIdx].toInt() and 0xFF) - 128 else 0
+                    val r = (yVal + ((359 * vVal) shr 8)).coerceIn(0, 255)
+                    val g = (yVal - ((88 * uVal + 183 * vVal) shr 8)).coerceIn(0, 255)
+                    val b = (yVal + ((454 * uVal) shr 8)).coerceIn(0, 255)
+                    sumR += r / 255.0
+                    sumG += g / 255.0
+                    sumB += b / 255.0
+                    count++
+                }
+            }
+            if (count == 0) return floatArrayOf(0.5f, 0.5f, 0.5f)
+            return floatArrayOf(
+                (sumR / count).toFloat().coerceIn(0.01f, 1.0f),
+                (sumG / count).toFloat().coerceIn(0.01f, 1.0f),
+                (sumB / count).toFloat().coerceIn(0.01f, 1.0f)
+            )
+        }
     }
 }
