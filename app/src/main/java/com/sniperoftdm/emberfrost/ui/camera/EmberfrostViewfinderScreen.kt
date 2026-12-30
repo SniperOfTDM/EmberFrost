@@ -96,6 +96,7 @@ import com.sniperoftdm.emberfrost.video.BitrateCalculator
 import com.sniperoftdm.emberfrost.video.EmberfrostVideoRecorder
 import com.sniperoftdm.emberfrost.video.ProAudioCaptureEngine
 import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
+import com.sniperoftdm.emberfrost.video.VideoCodecOption
 import com.sniperoftdm.emberfrost.video.VideoHdrMode
 import com.sniperoftdm.emberfrost.video.VideoPauseResumeController
 import com.sniperoftdm.emberfrost.video.VideoRecordTransportState
@@ -156,6 +157,8 @@ fun EmberfrostViewfinderScreen(
     horizonTickEnabled: Boolean = true,
     hapticsEnabled: Boolean,
     showTelemetryStripR7: Boolean,
+    probeVendorCapabilities: Boolean = false,
+    enableVendorHighFps: Boolean = false,
     vaultCount: Int,
     onUpdateExportFormat: (ExportFormat) -> Unit = {},
     onRequestCameraPermission: () -> Unit,
@@ -233,12 +236,28 @@ fun EmberfrostViewfinderScreen(
     var pauseResumeController by remember { mutableStateOf(VideoPauseResumeController()) }
     val probedVideoCodecs = remember { runCatching { VideoCapabilitiesProber.probeHardwareCodecs() }.getOrDefault(emptyList()) }
 
-    val effectiveVideoCapabilities = remember(telemetry.activeLens?.cameraId, videoConfig.codec, probedVideoCodecs) {
-        val sensorStreams = telemetry.activeLens?.capabilities?.videoOutputCapabilities
-            ?: telemetry.capability?.videoOutputCapabilities
-            ?: emptyList()
+    val effectiveVideoCapabilities = remember(
+        telemetry.activeLens?.cameraId,
+        videoConfig.codec,
+        probedVideoCodecs,
+        probeVendorCapabilities,
+        enableVendorHighFps
+    ) {
+        val activeCap = telemetry.activeLens?.capabilities ?: telemetry.capability
+        val sensorStreams = activeCap?.videoOutputCapabilities.orEmpty()
+        val hsStreams = activeCap?.highSpeedVideoCapabilities.orEmpty()
+        val ccStreams = activeCap?.camcorderVideoCapabilities.orEmpty()
+        val vendor4k60 = probeVendorCapabilities && (activeCap?.vendorHighFpsProbe?.vendor4k60Available == true)
         val codecInfo = probedVideoCodecs.firstOrNull { it.codec == videoConfig.codec }
-        VideoCapabilitiesProber.intersectFromProbed(videoConfig.codec, sensorStreams, codecInfo)
+        VideoCapabilitiesProber.intersectFromProbed(
+            codec = videoConfig.codec,
+            sensorStreams = sensorStreams,
+            probedCodec = codecInfo,
+            highSpeedStreams = hsStreams,
+            camcorderStreams = ccStreams,
+            vendor4k60Available = vendor4k60,
+            enableVendorHighFps = enableVendorHighFps && videoConfig.codec == VideoCodecOption.HEVC
+        )
     }
 
     LaunchedEffect(effectiveVideoCapabilities) {
@@ -459,6 +478,8 @@ fun EmberfrostViewfinderScreen(
                 proxyOutputFile = proxyFile,
                 config = safeCfg,
                 probedCodecs = probedVideoCodecs,
+                requiresHighSpeedSession = effectiveVideoCapabilities.requiresHighSpeedSession(safeCfg.resolution, safeCfg.fps),
+                enableMtkVendorHfps = probeVendorCapabilities && enableVendorHighFps && safeCfg.codec == VideoCodecOption.HEVC,
                 onStarted = {
                     val startNs = System.nanoTime()
                     pauseResumeController.start(startNs)
@@ -676,6 +697,27 @@ fun EmberfrostViewfinderScreen(
                         }
                     }
                 )
+            }
+
+            // Live Sensor Clipping Map readout pill (when enabled in Monitor drawer)
+            if (monitorState.clippingMapEnabled) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xC806080D))
+                        .border(1.dp, EmberfrostColors.CrimsonClip.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = telemetry.clippingStats.formatReadout(),
+                        color = EmberfrostColors.TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
 
             // Crisp shutter flash

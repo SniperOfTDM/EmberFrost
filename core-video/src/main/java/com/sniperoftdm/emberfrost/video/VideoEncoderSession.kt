@@ -169,7 +169,9 @@ class EmberfrostVideoRecorder(
         config: VideoRecordingConfig,
         probedCodecs: List<ProbedVideoCodecInfo>,
         onStarted: () -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        requiresHighSpeedSession: Boolean = config.fps >= 120,
+        enableMtkVendorHfps: Boolean = false
     ) {
         val chosenCodec = probedCodecs.firstOrNull { it.codec == config.codec }
         val main = VideoEncoderSession(masterOutputFile, config, chosenCodec)
@@ -212,7 +214,12 @@ class EmberfrostVideoRecorder(
                 mainRecordSurface = mainSurface,
                 proxyRecordSurface = proxySurface,
                 targetFps = config.fps,
-                enableHlg10DynamicRange = config.hdrMode == VideoHdrMode.HLG10
+                enableHlg10DynamicRange = config.hdrMode == VideoHdrMode.HLG10,
+                width = config.resolution.width,
+                height = config.resolution.height,
+                requiresHighSpeedSession = requiresHighSpeedSession,
+                enableMtkVendorHfps = enableMtkVendorHfps,
+                codecMimeType = config.codec.mimeType
             ),
             onSessionActive = onStarted,
             onSessionError = onError

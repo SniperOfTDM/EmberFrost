@@ -326,11 +326,17 @@ fun SettingsAndLabScreen(
                     }
                     val freeGb = quotaDecision.availableSpaceBytes / (1024.0 * 1024.0 * 1024.0)
                     val quotaOk = quotaDecision.status != StorageQuotaStatus.BLOCKED_QUOTA_EXCEEDED
-                    val videoAudit = remember(activeTab) {
+                    val videoAudit = remember(activeTab, prefs.probeVendorCapabilities, prefs.enableVendorHighFps) {
                         runCatching {
                             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                             val backId = cm.cameraIdList.firstOrNull() ?: "0"
-                            VideoCapabilitiesProber.probeCameraVideoCapabilities(cm, backId, VideoCodecOption.HEVC).auditReport
+                            VideoCapabilitiesProber.probeCameraVideoCapabilities(
+                                cameraManager = cm,
+                                cameraId = backId,
+                                codec = VideoCodecOption.HEVC,
+                                probeVendorKeys = prefs.probeVendorCapabilities,
+                                enableVendorHighFps = prefs.enableVendorHighFps
+                            ).auditReport
                         }.getOrNull()
                     }
 
@@ -367,12 +373,36 @@ fun SettingsAndLabScreen(
                     }
 
                     SettingsCard("Video Capability Intersection Audit") {
+                        SettingSwitchRow(
+                            title = "Probe vendor capabilities",
+                            subtitle = "Inspect Camera2 session/request vendor keys (e.g. MediaTek hfpsMaxResolutions)",
+                            checked = prefs.probeVendorCapabilities
+                        ) { enabled ->
+                            onUpdatePrefs(
+                                prefs.copy(
+                                    probeVendorCapabilities = enabled,
+                                    enableVendorHighFps = if (!enabled) false else prefs.enableVendorHighFps
+                                )
+                            )
+                        }
+
+                        if (prefs.probeVendorCapabilities && videoAudit?.vendor4k60Available == true) {
+                            SettingSwitchRow(
+                                title = "Vendor high-FPS (MTK HEVC 4K60)",
+                                subtitle = "Opt-in ordinary session + hfpsMode=1 + 60fps HEVC; auto-falls back to 4K30 if rejected",
+                                checked = prefs.enableVendorHighFps
+                            ) { onUpdatePrefs(prefs.copy(enableVendorHighFps = it)) }
+                        }
+
                         if (videoAudit != null) {
                             Text(
                                 text = "Codec: ${videoAudit.codec.label}\n" +
                                     "Sensor max: ${videoAudit.sensorMax.label}\n" +
+                                    "High-speed max: ${videoAudit.highSpeedMax?.label ?: "None"}\n" +
+                                    "Camcorder/EncoderProfiles max: ${videoAudit.camcorderMax?.label ?: "None"}\n" +
                                     "Codec max: ${videoAudit.codecMax.label}\n" +
                                     "Effective max: ${videoAudit.effectiveMax.label}\n" +
+                                    "Vendor 4K60 available: ${videoAudit.vendor4k60Available}\n" +
                                     "Status: ${videoAudit.reasonIfClamped ?: "Unclamped (sensor matches encoder)"}",
                                 color = EmberfrostColors.FrostCyan,
                                 fontSize = 10.sp,

@@ -168,6 +168,8 @@ class MainActivity : ComponentActivity() {
                                 horizonTickEnabled = userPrefs.horizonTickEnabled,
                                 hapticsEnabled = userPrefs.hapticsEnabled,
                                 showTelemetryStripR7 = userPrefs.rootSettings.enableReadOnlyTelemetryStripR7,
+                                probeVendorCapabilities = userPrefs.probeVendorCapabilities,
+                                enableVendorHighFps = userPrefs.enableVendorHighFps,
                                 vaultCount = vaultEntries.size,
                                 onUpdateExportFormat = { nextFmt ->
                                     val next = userPrefs.copy(defaultExportFormat = nextFmt)

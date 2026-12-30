@@ -5,20 +5,36 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.media.CamcorderProfile
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Size
 import kotlin.math.roundToInt
 
 /**
- * Real sensor-side video output capability queried from
- * CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP for MediaRecorder.
+ * Real sensor-side video output capability queried from Camera2
+ * (standard MediaRecorder stream config, high-speed video sizes, CamcorderProfile/EncoderProfiles,
+ * or opt-in MTK vendor keys).
  */
 data class SensorVideoStreamCapability(
     val width: Int,
     val height: Int,
     val maxFps: Int,
-    val minFrameDurationNs: Long = if (maxFps > 0) 1_000_000_000L / maxFps else 33_333_333L
+    val minFrameDurationNs: Long = if (maxFps > 0) 1_000_000_000L / maxFps else 33_333_333L,
+    val requiresHighSpeedSession: Boolean = false,
+    val source: String = "standard"
+)
+
+/**
+ * Result of opt-in MediaTek vendor key probing via availableSessionKeys / availableCaptureRequestKeys.
+ */
+data class MtkVendorHighFpsProbeResult(
+    val probed: Boolean = false,
+    val vendor4k60Available: Boolean = false,
+    val advertisedResolutionsRaw: String? = null,
+    val parsedStreams: List<SensorVideoStreamCapability> = emptyList(),
+    val hasHfpsModeKey: Boolean = false,
+    val availableSessionKeyNames: List<String> = emptyList()
 )
 
 data class CameraCapabilityReport(
@@ -54,7 +70,10 @@ data class CameraCapabilityReport(
     val exposureTimeRangeNs: Pair<Long, Long> = 100_000L to 30_000_000_000L,
     val maxFrameDurationNs: Long = 30_000_000_000L,
     val colorCorrectionTransform3x3: FloatArray? = null,
-    val videoOutputCapabilities: List<SensorVideoStreamCapability> = emptyList()
+    val videoOutputCapabilities: List<SensorVideoStreamCapability> = emptyList(),
+    val highSpeedVideoCapabilities: List<SensorVideoStreamCapability> = emptyList(),
+    val camcorderVideoCapabilities: List<SensorVideoStreamCapability> = emptyList(),
+    val vendorHighFpsProbe: MtkVendorHighFpsProbeResult = MtkVendorHighFpsProbeResult()
 ) {
     /**
      * Hardware-probed maximum single long-exposure duration capped at 60 s.
@@ -147,20 +166,35 @@ object CameraCapabilitiesProbe {
             ?.map { it.lower to it.upper }
             .orEmpty()
         val maxAeFps = fpsRanges.maxOfOrNull { it.second } ?: 30
-        val videoOutputCaps = map?.getOutputSizes(MediaRecorder::class.java)
+        val highSpeedCaps = probeHighSpeedVideoCapabilities(map)
+        val camcorderCaps = probeCamcorderVideoCapabilities(cameraId)
+        val standardCaps = map?.getOutputSizes(MediaRecorder::class.java)
             ?.map { sz ->
                 val minDurNs = runCatching {
                     map.getOutputMinFrameDuration(MediaRecorder::class.java, sz)
                 }.getOrDefault(0L)
-                val maxFps = computeMaxFpsFromMinDurationNs(minDurNs, maxAeFps)
+                val hsMatchFps = highSpeedCaps.filter { it.width == sz.width && it.height == sz.height }
+                    .maxOfOrNull { it.maxFps }
+                val ccMatchFps = camcorderCaps.filter { it.width == sz.width && it.height == sz.height }
+                    .maxOfOrNull { it.maxFps }
+                val maxFps = resolveStreamMaxFps(
+                    minDurationNs = minDurNs,
+                    maxAeTargetFps = maxAeFps,
+                    highSpeedMaxFps = hsMatchFps,
+                    camcorderMaxFps = ccMatchFps
+                )
                 SensorVideoStreamCapability(
                     width = sz.width,
                     height = sz.height,
                     maxFps = maxFps,
-                    minFrameDurationNs = minDurNs
+                    minFrameDurationNs = minDurNs,
+                    requiresHighSpeedSession = false,
+                    source = "standard"
                 )
             }
             .orEmpty()
+        val videoOutputCaps = mergeSensorVideoCapabilities(standardCaps, highSpeedCaps, camcorderCaps)
+        val vendorProbe = probeMtkVendorKeys(chars)
         val aeModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES) ?: IntArray(0)
         val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
         val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
@@ -214,19 +248,235 @@ object CameraCapabilitiesProbe {
             exposureTimeRangeNs = expRangePair,
             maxFrameDurationNs = maxFrameDur,
             colorCorrectionTransform3x3 = ccmMatrix,
-            videoOutputCapabilities = videoOutputCaps
+            videoOutputCapabilities = videoOutputCaps,
+            highSpeedVideoCapabilities = highSpeedCaps,
+            camcorderVideoCapabilities = camcorderCaps,
+            vendorHighFpsProbe = vendorProbe
         )
     }
 
     /**
      * Converts SCALER_STREAM_CONFIGURATION_MAP minFrameDuration (ns) into an honest sensor FPS cap,
      * intersected with the camera's AE target FPS upper bound for standard video sessions.
+     * Kept for legacy compatibility; new callers use [resolveStreamMaxFps].
      */
     fun computeMaxFpsFromMinDurationNs(minDurationNs: Long, maxAeTargetFps: Int): Int {
         val safeAeMax = maxAeTargetFps.coerceIn(15, 240)
         if (minDurationNs <= 0L) return safeAeMax.coerceAtMost(30)
         val rawFps = (1_000_000_000.0 / minDurationNs.toDouble()).roundToInt().coerceIn(1, 240)
         return minOf(rawFps, safeAeMax)
+    }
+
+    /**
+     * Honest stream FPS resolver: when HAL reports minDurationNs == 0L, never force 30fps;
+     * consult high-speed range first, then CamcorderProfile/EncoderProfiles, then keep AE max.
+     */
+    fun resolveStreamMaxFps(
+        minDurationNs: Long,
+        maxAeTargetFps: Int,
+        highSpeedMaxFps: Int? = null,
+        camcorderMaxFps: Int? = null
+    ): Int {
+        val safeAeMax = maxAeTargetFps.coerceIn(15, 240)
+        if (minDurationNs <= 0L) {
+            if (highSpeedMaxFps != null && highSpeedMaxFps > 0) return highSpeedMaxFps.coerceIn(15, 240)
+            if (camcorderMaxFps != null && camcorderMaxFps > 0) return camcorderMaxFps.coerceIn(15, 240)
+            return safeAeMax
+        }
+        val rawFps = (1_000_000_000.0 / minDurationNs.toDouble()).roundToInt().coerceIn(1, 240)
+        return minOf(rawFps, safeAeMax)
+    }
+
+    fun probeHighSpeedVideoCapabilities(
+        map: android.hardware.camera2.params.StreamConfigurationMap?
+    ): List<SensorVideoStreamCapability> {
+        if (map == null) return emptyList()
+        val hsSizes = runCatching { map.highSpeedVideoSizes }.getOrNull().orEmpty()
+        val out = ArrayList<SensorVideoStreamCapability>(hsSizes.size)
+        for (sz in hsSizes) {
+            val ranges = runCatching { map.getHighSpeedVideoFpsRangesFor(sz) }.getOrNull().orEmpty()
+            val maxFps = ranges.maxOfOrNull { it.upper } ?: continue
+            if (maxFps > 0) {
+                out.add(
+                    SensorVideoStreamCapability(
+                        width = sz.width,
+                        height = sz.height,
+                        maxFps = maxFps,
+                        minFrameDurationNs = 1_000_000_000L / maxFps,
+                        requiresHighSpeedSession = true,
+                        source = "high_speed"
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    @Suppress("DEPRECATION")
+    fun probeCamcorderVideoCapabilities(cameraId: String): List<SensorVideoStreamCapability> {
+        val camIdInt = cameraId.toIntOrNull() ?: return emptyList()
+        val qualities = listOf(
+            CamcorderProfile.QUALITY_720P,
+            CamcorderProfile.QUALITY_1080P,
+            CamcorderProfile.QUALITY_2160P,
+            CamcorderProfile.QUALITY_HIGH_SPEED_720P,
+            CamcorderProfile.QUALITY_HIGH_SPEED_1080P,
+            CamcorderProfile.QUALITY_HIGH_SPEED_2160P
+        )
+        val out = mutableListOf<SensorVideoStreamCapability>()
+        for (q in qualities) {
+            val isHighSpeedQ = q == CamcorderProfile.QUALITY_HIGH_SPEED_720P ||
+                q == CamcorderProfile.QUALITY_HIGH_SPEED_1080P ||
+                q == CamcorderProfile.QUALITY_HIGH_SPEED_2160P
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val all = runCatching { CamcorderProfile.getAll(cameraId, q) }.getOrNull()
+                if (all != null) {
+                    for (vp in all.videoProfiles) {
+                        if (vp != null && vp.width > 0 && vp.height > 0 && vp.frameRate > 0) {
+                            out.add(
+                                SensorVideoStreamCapability(
+                                    width = vp.width,
+                                    height = vp.height,
+                                    maxFps = vp.frameRate,
+                                    minFrameDurationNs = 1_000_000_000L / vp.frameRate,
+                                    requiresHighSpeedSession = isHighSpeedQ,
+                                    source = "encoder_profiles"
+                                )
+                            )
+                        }
+                    }
+                    continue
+                }
+            }
+            val has = runCatching { CamcorderProfile.hasProfile(camIdInt, q) }.getOrDefault(false)
+            if (has) {
+                val p = runCatching { CamcorderProfile.get(camIdInt, q) }.getOrNull()
+                if (p != null && p.videoFrameWidth > 0 && p.videoFrameHeight > 0 && p.videoFrameRate > 0) {
+                    out.add(
+                        SensorVideoStreamCapability(
+                            width = p.videoFrameWidth,
+                            height = p.videoFrameHeight,
+                            maxFps = p.videoFrameRate,
+                            minFrameDurationNs = 1_000_000_000L / p.videoFrameRate,
+                            requiresHighSpeedSession = isHighSpeedQ,
+                            source = "camcorder_profile"
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Merges standard, high-speed, and CamcorderProfile/EncoderProfiles stream lists, preserving
+     * any higher-FPS entry and marking pairs that require a high-speed session.
+     */
+    fun mergeSensorVideoCapabilities(
+        standard: List<SensorVideoStreamCapability>,
+        highSpeed: List<SensorVideoStreamCapability>,
+        camcorder: List<SensorVideoStreamCapability>
+    ): List<SensorVideoStreamCapability> {
+        val merged = LinkedHashMap<Triple<Int, Int, Int>, SensorVideoStreamCapability>()
+        for (s in standard) {
+            merged[Triple(s.width, s.height, s.maxFps)] = s
+        }
+        for (hs in highSpeed) {
+            val key = Triple(hs.width, hs.height, hs.maxFps)
+            val coveredByStandard = standard.any { it.width == hs.width && it.height == hs.height && it.maxFps >= hs.maxFps }
+            if (!coveredByStandard && key !in merged) {
+                merged[key] = hs.copy(requiresHighSpeedSession = true)
+            }
+        }
+        for (cc in camcorder) {
+            val key = Triple(cc.width, cc.height, cc.maxFps)
+            val covered = merged.values.any { it.width == cc.width && it.height == cc.height && it.maxFps >= cc.maxFps }
+            if (!covered && key !in merged) {
+                merged[key] = cc
+            }
+        }
+        return merged.values.toList()
+    }
+
+    const val MTK_KEY_HFPS_MAX_RESOLUTIONS = "com.mediatek.streamingfeature.hfpsMaxResolutions"
+    const val MTK_KEY_HFPS_MODE = "com.mediatek.streamingfeature.hfpsMode"
+
+    /**
+     * Pure JVM-testable parser for MediaTek `hfpsMaxResolutions` vendor strings such as
+     * `"1920x1080@60/3840x2160@60"` or comma/semicolon-separated variants.
+     */
+    fun parseMtkHfpsMaxResolutions(raw: String?): List<SensorVideoStreamCapability> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val regex = Regex("""(\d{3,5})\s*[xX]\s*(\d{3,5})\s*@\s*(\d{2,3})""")
+        return regex.findAll(raw).mapNotNull { m ->
+            val w = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            val h = m.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            val fps = m.groupValues[3].toIntOrNull() ?: return@mapNotNull null
+            if (w <= 0 || h <= 0 || fps <= 0) return@mapNotNull null
+            SensorVideoStreamCapability(
+                width = w,
+                height = h,
+                maxFps = fps,
+                minFrameDurationNs = 1_000_000_000L / fps,
+                requiresHighSpeedSession = false,
+                source = "mtk_vendor"
+            )
+        }.toList()
+    }
+
+    /**
+     * Evaluates MTK vendor high-FPS capability from session/request key lists and optional raw string.
+     */
+    fun evaluateMtkVendorHighFps(
+        availableSessionKeyNames: List<String>,
+        availableRequestKeyNames: List<String>,
+        hfpsMaxResolutionsRaw: String? = null
+    ): MtkVendorHighFpsProbeResult {
+        val allNames = (availableSessionKeyNames + availableRequestKeyNames).distinct()
+        val hasModeKey = allNames.any { it == MTK_KEY_HFPS_MODE }
+        val hasMaxResKey = allNames.any { it == MTK_KEY_HFPS_MAX_RESOLUTIONS }
+        val parsed = parseMtkHfpsMaxResolutions(hfpsMaxResolutionsRaw)
+        val has4k60Parsed = parsed.any { it.width >= 3840 && it.height >= 2160 && it.maxFps >= 60 }
+        val vendor4k60 = has4k60Parsed || (hasModeKey && hasMaxResKey && hfpsMaxResolutionsRaw == null)
+        return MtkVendorHighFpsProbeResult(
+            probed = true,
+            vendor4k60Available = vendor4k60,
+            advertisedResolutionsRaw = hfpsMaxResolutionsRaw,
+            parsedStreams = parsed,
+            hasHfpsModeKey = hasModeKey,
+            availableSessionKeyNames = availableSessionKeyNames
+        )
+    }
+
+    /**
+     * Reads `CameraCharacteristics.availableSessionKeys` and `availableCaptureRequestKeys`
+     * (vendor keys are NOT listed in `getKeys()`) to detect MTK HFPS capability.
+     */
+    fun probeMtkVendorKeys(chars: CameraCharacteristics?): MtkVendorHighFpsProbeResult {
+        if (chars == null) return MtkVendorHighFpsProbeResult(probed = false)
+        val sessionKeyNames = runCatching {
+            chars.availableSessionKeys.map { it.name }
+        }.getOrDefault(emptyList())
+        val requestKeyNames = runCatching {
+            chars.availableCaptureRequestKeys.map { it.name }
+        }.getOrDefault(emptyList())
+
+        val rawResString = runCatching {
+            val allCharKeys = chars.keys
+            val matchingCharKey = allCharKeys.firstOrNull { it.name == MTK_KEY_HFPS_MAX_RESOLUTIONS }
+            @Suppress("UNCHECKED_CAST")
+            val typedKey = matchingCharKey as? CameraCharacteristics.Key<Any>
+            val value = if (typedKey != null) chars.get(typedKey) else null
+            when (value) {
+                is String -> value
+                is IntArray -> value.toList().chunked(3).joinToString("/") { c ->
+                    if (c.size == 3) "${c[0]}x${c[1]}@${c[2]}" else c.joinToString(",")
+                }
+                else -> value?.toString()
+            }
+        }.getOrNull()
+
+        return evaluateMtkVendorHighFps(sessionKeyNames, requestKeyNames, rawResString)
     }
 
     private fun chooseBestPreviewSize(sizes: List<Size>): Size {

@@ -259,10 +259,10 @@ fun LiveHistogramCanvas(
                 )
             }
             Text(
-                text = "256-BIN LUMA",
+                text = if (snapshot?.isRawDomain == true) "256-BIN RAW" else "256-BIN LUMA",
                 fontSize = 8.sp,
                 fontFamily = FontFamily.Monospace,
-                color = EmberfrostColors.TextMuted
+                color = if (snapshot?.isRawDomain == true) EmberfrostColors.EmberPrimary else EmberfrostColors.TextMuted
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

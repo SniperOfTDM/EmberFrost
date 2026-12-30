@@ -100,7 +100,10 @@ data class CapabilityAuditReport(
     val sensorMax: VideoModeCapability,
     val codecMax: VideoModeCapability,
     val effectiveMax: VideoModeCapability,
-    val reasonIfClamped: String?
+    val reasonIfClamped: String?,
+    val highSpeedMax: VideoModeCapability? = null,
+    val camcorderMax: VideoModeCapability? = null,
+    val vendor4k60Available: Boolean = false
 ) {
     val isClamped: Boolean get() = reasonIfClamped != null
 }
@@ -109,7 +112,9 @@ data class EffectiveVideoCapabilities(
     val codec: VideoCodecOption,
     val supportedResolutions: List<VideoResolutionPreset>,
     val supportedFpsByResolution: Map<VideoResolutionPreset, List<Int>>,
-    val auditReport: CapabilityAuditReport
+    val auditReport: CapabilityAuditReport,
+    val highSpeedRequiredPairs: Set<Pair<VideoResolutionPreset, Int>> = emptySet(),
+    val highSpeedSizesByPreset: Map<VideoResolutionPreset, Pair<Int, Int>> = emptyMap()
 ) {
     fun supports(resolution: VideoResolutionPreset, fps: Int): Boolean =
         supportedFpsByResolution[resolution]?.contains(fps) == true
@@ -119,6 +124,12 @@ data class EffectiveVideoCapabilities(
 
     fun maxFpsFor(resolution: VideoResolutionPreset): Int =
         supportedFpsByResolution[resolution]?.maxOrNull() ?: 30
+
+    fun requiresHighSpeedSession(resolution: VideoResolutionPreset, fps: Int): Boolean =
+        (resolution to fps) in highSpeedRequiredPairs
+
+    fun matchingHighSpeedSize(resolution: VideoResolutionPreset): Pair<Int, Int>? =
+        highSpeedSizesByPreset[resolution]
 }
 
 data class ClampedVideoConfigResult(

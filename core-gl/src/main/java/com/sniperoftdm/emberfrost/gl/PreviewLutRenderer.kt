@@ -53,6 +53,7 @@ class PreviewLutRenderer(
     @Volatile var focusLoupeZoom: Float = 4.0f
     @Volatile var desqueezeFactor: Float = 1.0f
     @Volatile var logPreviewProfile: LogPreviewProfile = LogPreviewProfile.REC709_NONE
+    @Volatile var clippingMapEnabled: Boolean = false
     private var zebraPhase: Float = 0.0f
 
     fun applyMonitorState(state: PreviewMonitorState) {
@@ -72,6 +73,7 @@ class PreviewLutRenderer(
         focusLoupeZoom = state.focusLoupeZoom
         desqueezeFactor = state.anamorphicDesqueeze.factor
         logPreviewProfile = state.logPreviewProfile
+        clippingMapEnabled = state.clippingMapEnabled
     }
 
     private var viewportW: Int = 1080
@@ -225,6 +227,7 @@ class PreviewLutRenderer(
         )
         GLES32.glUniform1f(GLES32.glGetUniformLocation(programId, "uDesqueezeFactor"), desqueezeFactor.coerceIn(1.0f, 2.5f))
         GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uLogPreviewMode"), logPreviewProfile.shaderId)
+        GLES32.glUniform1i(GLES32.glGetUniformLocation(programId, "uClippingMapOn"), if (clippingMapEnabled) 1 else 0)
 
         GLES32.glActiveTexture(GLES32.GL_TEXTURE0)
         GLES32.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)

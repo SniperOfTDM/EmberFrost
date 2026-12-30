@@ -148,7 +148,22 @@ fun StudioBottomDrawer(
 
         when (selectedTab) {
             StudioBottomDrawerTab.MONITOR -> {
-                LiveHistogramCanvas(snapshot = telemetry.histogram, modifier = Modifier.fillMaxWidth())
+                val activeHist = if (telemetry.isRawCaptureActive && telemetry.rawHistogram != null) {
+                    telemetry.rawHistogram
+                } else {
+                    telemetry.histogram
+                }
+                LiveHistogramCanvas(snapshot = activeHist, modifier = Modifier.fillMaxWidth())
+
+                if (monitorState.clippingMapEnabled) {
+                    Text(
+                        text = "CLIPPING MAP · ${telemetry.clippingStats.formatReadout()}${if (telemetry.clippingStats.isRawDomain) " (RAW)" else " (YUV)"}",
+                        color = EmberfrostColors.CrimsonClip,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
 
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -157,6 +172,9 @@ fun StudioBottomDrawer(
                 ) {
                     SheetSelectableChip("Zebra 95%", monitorState.zebraEnabled, EmberfrostColors.AmberWarn) {
                         onUpdateMonitorState(monitorState.copy(zebraEnabled = !monitorState.zebraEnabled))
+                    }
+                    SheetSelectableChip("Clip Map", monitorState.clippingMapEnabled, EmberfrostColors.CrimsonClip) {
+                        onUpdateMonitorState(monitorState.copy(clippingMapEnabled = !monitorState.clippingMapEnabled))
                     }
                     SheetSelectableChip("False IRE", monitorState.falseColorEnabled, EmberfrostColors.FrostCyan) {
                         onUpdateMonitorState(monitorState.copy(falseColorEnabled = !monitorState.falseColorEnabled))
@@ -285,7 +303,10 @@ fun StudioBottomDrawer(
                     }
                 }
                 Text(
-                    text = "Video audit (${audit.codec.label}): sensor ${audit.sensorMax.label} ∩ codec ${audit.codecMax.label} → ${audit.effectiveMax.label}",
+                    text = "Video audit (${audit.codec.label}): sensor ${audit.sensorMax.label} ∩ codec ${audit.codecMax.label} → ${audit.effectiveMax.label}" +
+                        (audit.highSpeedMax?.let { " · HS ${it.label}" } ?: "") +
+                        (audit.camcorderMax?.let { " · CC ${it.label}" } ?: "") +
+                        (if (audit.vendor4k60Available) " · Vendor4K60" else ""),
                     color = EmberfrostColors.TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace

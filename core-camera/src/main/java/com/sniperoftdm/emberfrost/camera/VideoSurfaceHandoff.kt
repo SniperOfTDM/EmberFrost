@@ -10,6 +10,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.os.Build
+import android.util.Log
 import android.util.Range
 import android.view.Surface
 import java.util.concurrent.Executor
@@ -17,7 +18,7 @@ import java.util.concurrent.Executor
 enum class VideoSessionMode(val camera2SessionType: Int) {
     /** Standard 2- or 3-surface session (Preview + Main Record + optional Proxy). */
     REGULAR(SessionConfiguration.SESSION_REGULAR),
-    /** Constrained high-speed session for 120+ fps video capture. */
+    /** Constrained high-speed session for advertised high-speed video sizes (e.g. 4K60 / 1080p120). */
     HIGH_SPEED(SessionConfiguration.SESSION_HIGH_SPEED)
 }
 
@@ -25,10 +26,73 @@ data class VideoSurfaceBundle(
     val mainRecordSurface: Surface,
     val proxyRecordSurface: Surface? = null,
     val targetFps: Int = 30,
-    val enableHlg10DynamicRange: Boolean = false
+    val enableHlg10DynamicRange: Boolean = false,
+    val width: Int = 3840,
+    val height: Int = 2160,
+    val requiresHighSpeedSession: Boolean = targetFps >= 120,
+    val enableMtkVendorHfps: Boolean = false,
+    val codecMimeType: String = "video/hevc"
 ) {
     val sessionMode: VideoSessionMode
-        get() = if (targetFps >= 120) VideoSessionMode.HIGH_SPEED else VideoSessionMode.REGULAR
+        get() = if (requiresHighSpeedSession || targetFps >= 120) VideoSessionMode.HIGH_SPEED else VideoSessionMode.REGULAR
+}
+
+/**
+ * Opt-in MediaTek vendor high-FPS request helper.
+ * Applies `com.mediatek.streamingfeature.hfpsMode = intArrayOf(1)` (always an IntArray, never Integer)
+ * strictly for HEVC in an ordinary session, logging every vendor key write.
+ */
+object MtkVendorHighFpsHelper {
+    private const val TAG = "EmberfrostMtkHfps"
+    const val KEY_HFPS_MODE = "com.mediatek.streamingfeature.hfpsMode"
+
+    data class KeyWriteLogEntry(
+        val keyName: String,
+        val valueDescription: String,
+        val succeeded: Boolean,
+        val errorMessage: String? = null
+    )
+
+    fun createHfpsModePayload(): IntArray = intArrayOf(1)
+
+    fun isEligible(enableVendorHfps: Boolean, vendor4k60Available: Boolean, codecMimeType: String): Boolean =
+        enableVendorHfps && vendor4k60Available && codecMimeType.equals("video/hevc", ignoreCase = true)
+
+    fun applyToRequestBuilder(
+        builder: CaptureRequest.Builder,
+        targetFps: Int
+    ): List<KeyWriteLogEntry> {
+        val log = mutableListOf<KeyWriteLogEntry>()
+        val modeRes = runCatching {
+            val key = CaptureRequest.Key(KEY_HFPS_MODE, IntArray::class.java)
+            builder.set(key, createHfpsModePayload())
+        }
+        val modeEntry = KeyWriteLogEntry(
+            keyName = KEY_HFPS_MODE,
+            valueDescription = "int[]{1}",
+            succeeded = modeRes.isSuccess,
+            errorMessage = modeRes.exceptionOrNull()?.message
+        )
+        log.add(modeEntry)
+        runCatching {
+            Log.i(TAG, "Vendor key write ${modeEntry.keyName}=${modeEntry.valueDescription} ok=${modeEntry.succeeded} err=${modeEntry.errorMessage}")
+        }
+
+        val fpsRes = runCatching {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(targetFps, targetFps))
+        }
+        val fpsEntry = KeyWriteLogEntry(
+            keyName = "android.control.aeTargetFpsRange",
+            valueDescription = "Range($targetFps, $targetFps)",
+            succeeded = fpsRes.isSuccess,
+            errorMessage = fpsRes.exceptionOrNull()?.message
+        )
+        log.add(fpsEntry)
+        runCatching {
+            Log.i(TAG, "Vendor HFPS FPS range ${fpsEntry.valueDescription} ok=${fpsEntry.succeeded}")
+        }
+        return log
+    }
 }
 
 /**
@@ -55,6 +119,23 @@ interface VideoSurfaceHandoff {
  *   - Optional 10-bit HLG10 DynamicRangeProfile on API 33+
  */
 object VideoCamera2SessionHelper {
+
+    /**
+     * High-speed Camera2 sessions require preview and recording surfaces to share the exact same
+     * size from `getHighSpeedVideoSizes()`. Returns the matching size if present, or null if
+     * high-speed must be downgraded to a normal session.
+     */
+    fun resolveHighSpeedMatchingSize(
+        requestedWidth: Int,
+        requestedHeight: Int,
+        requestedFps: Int,
+        highSpeedCapabilities: List<SensorVideoStreamCapability>
+    ): Pair<Int, Int>? {
+        val exact = highSpeedCapabilities.firstOrNull {
+            it.width == requestedWidth && it.height == requestedHeight && it.maxFps >= requestedFps
+        }
+        return exact?.let { it.width to it.height }
+    }
 
     fun selectClosestSupportedFpsRange(
         targetFps: Int,
@@ -92,7 +173,7 @@ object VideoCamera2SessionHelper {
         return SessionConfiguration(bundle.sessionMode.camera2SessionType, configs, executor, callback)
     }
 
-    fun buildVideoRepeatingRequest(
+    fun buildVideoRepeatingRequestBuilder(
         device: CameraDevice,
         previewSurface: Surface,
         bundle: VideoSurfaceBundle,
@@ -104,15 +185,18 @@ object VideoCamera2SessionHelper {
         manualControl: ManualCameraControlState? = null,
         videoControl: VideoExposureControlState? = null,
         activeArraySize: Rect? = null,
-        analyzerSurface: Surface? = null
-    ): CaptureRequest {
+        analyzerSurface: Surface? = null,
+        useHighSpeedMode: Boolean = bundle.sessionMode == VideoSessionMode.HIGH_SPEED
+    ): CaptureRequest.Builder {
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
         builder.addTarget(previewSurface)
         builder.addTarget(bundle.mainRecordSurface)
-        if (bundle.proxyRecordSurface != null && bundle.sessionMode == VideoSessionMode.REGULAR) {
-            builder.addTarget(bundle.proxyRecordSurface)
-        } else if (analyzerSurface != null && bundle.sessionMode == VideoSessionMode.REGULAR) {
-            builder.addTarget(analyzerSurface)
+        if (!useHighSpeedMode) {
+            if (bundle.proxyRecordSurface != null) {
+                builder.addTarget(bundle.proxyRecordSurface)
+            } else if (analyzerSurface != null) {
+                builder.addTarget(analyzerSurface)
+            }
         }
 
         // Enforce locked FPS via CONTROL_AE_TARGET_FPS_RANGE = [N, N]
@@ -213,6 +297,34 @@ object VideoCamera2SessionHelper {
             }
         }
 
-        return builder.build()
+        return builder
     }
+
+    fun buildVideoRepeatingRequest(
+        device: CameraDevice,
+        previewSurface: Surface,
+        bundle: VideoSurfaceBundle,
+        availableFpsRanges: List<Pair<Int, Int>>,
+        stabilizationMode: Int = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+        manualIso: Int? = null,
+        manualExposureNs: Long? = null,
+        lens: LensProfile? = null,
+        manualControl: ManualCameraControlState? = null,
+        videoControl: VideoExposureControlState? = null,
+        activeArraySize: Rect? = null,
+        analyzerSurface: Surface? = null
+    ): CaptureRequest = buildVideoRepeatingRequestBuilder(
+        device = device,
+        previewSurface = previewSurface,
+        bundle = bundle,
+        availableFpsRanges = availableFpsRanges,
+        stabilizationMode = stabilizationMode,
+        manualIso = manualIso,
+        manualExposureNs = manualExposureNs,
+        lens = lens,
+        manualControl = manualControl,
+        videoControl = videoControl,
+        activeArraySize = activeArraySize,
+        analyzerSurface = analyzerSurface
+    ).build()
 }

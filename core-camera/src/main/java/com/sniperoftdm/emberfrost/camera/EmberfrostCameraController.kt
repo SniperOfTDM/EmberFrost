@@ -12,6 +12,7 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -68,6 +69,9 @@ data class LiveTelemetryState(
     val manualControl: ManualCameraControlState = ManualCameraControlState(),
     val bracketRecipe: BracketRecipe? = null,
     val histogram: LiveHistogramSnapshot? = null,
+    val rawHistogram: LiveHistogramSnapshot? = null,
+    val clippingStats: SensorClippingStats = SensorClippingStats(),
+    val lastVendorKeyLog: List<MtkVendorHighFpsHelper.KeyWriteLogEntry> = emptyList(),
     val horizonTilt: HorizonTiltState = HorizonTiltState(0.0, false),
     val lastIso: Int = 100,
     val lastExposureNs: Long = 10_000_000L,
@@ -105,6 +109,8 @@ class EmberfrostCameraController(
     private val perLensFocusStore = PerLensFocusCalibrationStore(context)
 
     private var activeVideoBundle: VideoSurfaceBundle? = null
+    private var activeVideoUseHighSpeed: Boolean = false
+    private var activeVideoUseMtkVendorHfps: Boolean = false
     private var solvedVideoIso: Int? = null
     private var solvedVideoExpNs: Long? = null
     private var lastClosedLoopUpdateMs: Long = 0L
@@ -311,53 +317,157 @@ class EmberfrostCameraController(
             return
         }
         val generation = sessionGeneration.incrementAndGet()
-        activeVideoBundle = bundle
+        val lensCap = activeLensProfile?.capabilities
+        val hsMatchSize = if (bundle.requiresHighSpeedSession || bundle.targetFps >= 120) {
+            VideoCamera2SessionHelper.resolveHighSpeedMatchingSize(
+                requestedWidth = bundle.width,
+                requestedHeight = bundle.height,
+                requestedFps = bundle.targetFps,
+                highSpeedCapabilities = lensCap?.highSpeedVideoCapabilities.orEmpty()
+            )
+        } else null
+
+        val useHighSpeed = hsMatchSize != null
+        val vendor4k60 = lensCap?.vendorHighFpsProbe?.vendor4k60Available == true
+        val useMtkVendor = !useHighSpeed && MtkVendorHighFpsHelper.isEligible(
+            enableVendorHfps = bundle.enableMtkVendorHfps,
+            vendor4k60Available = vendor4k60,
+            codecMimeType = bundle.codecMimeType
+        )
+
+        // High-speed sessions require preview & recording to use the exact same size from getHighSpeedVideoSizes()
+        if (useHighSpeed && hsMatchSize != null) {
+            previewSurfaceTextureRef?.setDefaultBufferSize(hsMatchSize.first, hsMatchSize.second)
+        } else if (bundle.requiresHighSpeedSession && !useHighSpeed) {
+            android.util.Log.w(
+                "EmberfrostCamera2",
+                "High-speed size ${bundle.width}x${bundle.height}@${bundle.targetFps} unavailable on lens ${activeLensProfile?.cameraId}; downgrading to normal session"
+            )
+        }
+
+        val effectiveBundle = if (useHighSpeed) {
+            bundle.copy(requiresHighSpeedSession = true, proxyRecordSurface = null)
+        } else {
+            bundle.copy(requiresHighSpeedSession = false)
+        }
+
+        activeVideoBundle = effectiveBundle
+        activeVideoUseHighSpeed = useHighSpeed
+        activeVideoUseMtkVendorHfps = useMtkVendor
         solvedVideoIso = null
         solvedVideoExpNs = null
 
         val executor = Executor { cmd -> handler.post(cmd) }
+        val sessionCallback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                if (sessionGeneration.get() != generation) {
+                    runCatching { session.close() }
+                    return
+                }
+                captureSession = session
+                val modeTag = when {
+                    useHighSpeed -> "HS"
+                    useMtkVendor -> "MTK-HFPS"
+                    else -> if (effectiveBundle.enableHlg10DynamicRange) "HLG10" else "SDR"
+                }
+                _telemetry.value = _telemetry.value.copy(
+                    isVideoSessionActive = true,
+                    statusMessage = "REC ${effectiveBundle.targetFps}fps $modeTag"
+                )
+                applyVideoRepeatingRequest(generation)
+                onSessionActive()
+            }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                runCatching { session.close() }
+                if (useHighSpeed) {
+                    // Fall back gracefully to regular session if HAL rejects high-speed session
+                    activeVideoUseHighSpeed = false
+                    val fallbackBundle = effectiveBundle.copy(requiresHighSpeedSession = false)
+                    activeVideoBundle = fallbackBundle
+                    val regularConfig = VideoCamera2SessionHelper.buildSessionConfiguration(
+                        previewSurface = prevSurf,
+                        bundle = fallbackBundle,
+                        executor = executor,
+                        analyzerSurface = analyzerReader?.surface,
+                        callback = object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(fallbackSession: CameraCaptureSession) {
+                                if (sessionGeneration.get() != generation) {
+                                    runCatching { fallbackSession.close() }
+                                    return
+                                }
+                                captureSession = fallbackSession
+                                _telemetry.value = _telemetry.value.copy(
+                                    isVideoSessionActive = true,
+                                    statusMessage = "REC ${fallbackBundle.targetFps}fps (Normal fallback)"
+                                )
+                                applyVideoRepeatingRequest(generation)
+                                onSessionActive()
+                            }
+
+                            override fun onConfigureFailed(fallbackSession: CameraCaptureSession) {
+                                runCatching { fallbackSession.close() }
+                                activeVideoBundle = null
+                                _telemetry.value = _telemetry.value.copy(
+                                    isVideoSessionActive = false,
+                                    statusMessage = "Video session configure failed"
+                                )
+                                onSessionError("Camera2 rejected video surface configuration")
+                            }
+                        }
+                    )
+                    runCatching { device.createCaptureSession(regularConfig) }.onFailure {
+                        activeVideoBundle = null
+                        onSessionError("Failed to start fallback video session: ${it.message}")
+                    }
+                    return
+                }
+                activeVideoBundle = null
+                _telemetry.value = _telemetry.value.copy(
+                    isVideoSessionActive = false,
+                    statusMessage = "Video session configure failed"
+                )
+                onSessionError("Camera2 rejected video surface configuration")
+            }
+        }
+
         val sessionConfig = VideoCamera2SessionHelper.buildSessionConfiguration(
             previewSurface = prevSurf,
-            bundle = bundle,
+            bundle = effectiveBundle,
             executor = executor,
-            analyzerSurface = analyzerReader?.surface,
-            callback = object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    if (sessionGeneration.get() != generation) {
-                        runCatching { session.close() }
-                        return
-                    }
-                    captureSession = session
-                    _telemetry.value = _telemetry.value.copy(
-                        isVideoSessionActive = true,
-                        statusMessage = "REC ${bundle.targetFps}fps ${if (bundle.enableHlg10DynamicRange) "HLG10" else "SDR"}"
-                    )
-                    applyVideoRepeatingRequest(generation)
-                    onSessionActive()
-                }
-
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    runCatching { session.close() }
-                    activeVideoBundle = null
-                    _telemetry.value = _telemetry.value.copy(
-                        isVideoSessionActive = false,
-                        statusMessage = "Video session configure failed"
-                    )
-                    onSessionError("Camera2 rejected video surface configuration")
-                }
-            }
+            analyzerSurface = if (useHighSpeed) null else analyzerReader?.surface,
+            callback = sessionCallback
         )
 
         try {
-            device.createCaptureSession(sessionConfig)
+            if (useHighSpeed) {
+                @Suppress("DEPRECATION")
+                runCatching { device.createCaptureSession(sessionConfig) }.recoverCatching {
+                    device.createConstrainedHighSpeedCaptureSession(
+                        listOf(prevSurf, effectiveBundle.mainRecordSurface),
+                        sessionCallback,
+                        handler
+                    )
+                }.getOrThrow()
+            } else {
+                device.createCaptureSession(sessionConfig)
+            }
         } catch (e: Exception) {
             activeVideoBundle = null
+            activeVideoUseHighSpeed = false
+            activeVideoUseMtkVendorHfps = false
             onSessionError("Failed to start video session: ${e.message}")
         }
     }
 
     override fun detachVideoRecordSurfaces() {
+        val prevCap = activeLensProfile?.capabilities
+        if (activeVideoUseHighSpeed && prevCap != null) {
+            previewSurfaceTextureRef?.setDefaultBufferSize(prevCap.previewSize.width, prevCap.previewSize.height)
+        }
         activeVideoBundle = null
+        activeVideoUseHighSpeed = false
+        activeVideoUseMtkVendorHfps = false
         solvedVideoIso = null
         solvedVideoExpNs = null
         _telemetry.value = _telemetry.value.copy(
@@ -385,8 +495,26 @@ class EmberfrostCameraController(
         val reqIso = if (wantClosedLoop) (solvedVideoIso ?: vc.lockedIso ?: state.lastIso) else null
         val reqExp = if (wantClosedLoop) (solvedVideoExpNs ?: vc.lockedExposureNs ?: state.lastExposureNs) else null
 
+        val captureCb = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: CameraCaptureSession,
+                request: CaptureRequest,
+                result: TotalCaptureResult
+            ) {
+                if (sessionGeneration.get() != expectedGeneration) return
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
+                val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
+                val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: _telemetry.value.lastFocusDistanceDiopters
+                _telemetry.value = _telemetry.value.copy(
+                    lastIso = iso,
+                    lastExposureNs = expNs,
+                    lastFocusDistanceDiopters = focus
+                )
+            }
+        }
+
         try {
-            val req = VideoCamera2SessionHelper.buildVideoRepeatingRequest(
+            val reqBuilder = VideoCamera2SessionHelper.buildVideoRepeatingRequestBuilder(
                 device = device,
                 previewSurface = prevSurf,
                 bundle = bundle,
@@ -397,29 +525,30 @@ class EmberfrostCameraController(
                 manualControl = state.manualControl,
                 videoControl = vc,
                 activeArraySize = activeArraySize,
-                analyzerSurface = analyzerReader?.surface
+                analyzerSurface = if (activeVideoUseHighSpeed) null else analyzerReader?.surface,
+                useHighSpeedMode = activeVideoUseHighSpeed
             )
-            session.setRepeatingRequest(
-                req,
-                object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        result: TotalCaptureResult
-                    ) {
-                        if (sessionGeneration.get() != expectedGeneration) return
-                        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.lastIso
-                        val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.lastExposureNs
-                        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: _telemetry.value.lastFocusDistanceDiopters
-                        _telemetry.value = _telemetry.value.copy(
-                            lastIso = iso,
-                            lastExposureNs = expNs,
-                            lastFocusDistanceDiopters = focus
-                        )
-                    }
-                },
-                handler
-            )
+
+            if (activeVideoUseMtkVendorHfps) {
+                val writeLog = MtkVendorHighFpsHelper.applyToRequestBuilder(reqBuilder, bundle.targetFps)
+                _telemetry.value = _telemetry.value.copy(lastVendorKeyLog = writeLog)
+                if (writeLog.any { !it.succeeded }) {
+                    // Fallback to standard 30fps range cleanly if vendor key write fails
+                    activeVideoUseMtkVendorHfps = false
+                    reqBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, android.util.Range(30, 30))
+                    _telemetry.value = _telemetry.value.copy(
+                        statusMessage = "Vendor high-FPS unsupported — using 4K30"
+                    )
+                }
+            }
+
+            val req = reqBuilder.build()
+            if (activeVideoUseHighSpeed && session is CameraConstrainedHighSpeedCaptureSession) {
+                val burstList = session.createHighSpeedRequestList(req)
+                session.setRepeatingBurst(burstList, captureCb, handler)
+            } else {
+                session.setRepeatingRequest(req, captureCb, handler)
+            }
         } catch (e: Exception) {
             _telemetry.value = _telemetry.value.copy(statusMessage = "Video repeating request error: ${e.message}")
         }
@@ -1025,6 +1154,28 @@ class EmberfrostCameraController(
         val h = image.height
         val yBytes = extractTightYPlane(plane, w, h)
 
+        val clipStats = if (image.planes.size >= 3) {
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+            val uBytes = extractPlaneRawBytes(uPlane)
+            val vBytes = extractPlaneRawBytes(vPlane)
+            SensorClippingStats.fromYuv420Planes(
+                yBytes = yBytes,
+                uBytes = uBytes,
+                vBytes = vBytes,
+                width = w,
+                height = h,
+                uRowStride = uPlane.rowStride,
+                uPixelStride = uPlane.pixelStride,
+                vRowStride = vPlane.rowStride,
+                vPixelStride = vPlane.pixelStride,
+                rgbThreshold = 250,
+                step = 2
+            )
+        } else {
+            SensorClippingStats()
+        }
+
         val hist = PreShutterBracketPlanner.computeHistogramStats(yBytes)
         val liveHist = LiveHistogramSnapshot.fromYPlane(yBytes, stride = 2)
         val motion = PreShutterBracketPlanner.computeSubjectMotion(yBytes, prevAnalyzerY, w, h)
@@ -1065,6 +1216,7 @@ class EmberfrostCameraController(
         _telemetry.value = _telemetry.value.copy(
             bracketRecipe = recipe,
             histogram = liveHist,
+            clippingStats = clipStats,
             omegaRmsRadPerSec = omegaRms,
             zslSharpness = sharp,
             focusQuality = focusQ,
@@ -1104,6 +1256,14 @@ class EmberfrostCameraController(
                 }
             }
         }
+    }
+
+    private fun extractPlaneRawBytes(plane: Image.Plane): ByteArray {
+        val buf = plane.buffer
+        val dup = buf.duplicate()
+        val out = ByteArray(dup.remaining())
+        dup.get(out)
+        return out
     }
 
     private fun extractTightYPlane(plane: Image.Plane, width: Int, height: Int): ByteArray {

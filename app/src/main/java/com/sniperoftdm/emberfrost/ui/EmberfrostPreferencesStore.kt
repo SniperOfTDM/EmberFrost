@@ -14,6 +14,8 @@ data class EmberfrostUserPrefs(
     val defaultExportFormat: ExportFormat = ExportFormat.JPEG_C2PA,
     val publishExportsToGallery: Boolean = true,
     val embedC2paIntegrityProof: Boolean = true,
+    val probeVendorCapabilities: Boolean = false,
+    val enableVendorHighFps: Boolean = false,
     val rootSettings: RootTurboSettings = RootTurboSettings()
 )
 
@@ -40,6 +42,8 @@ class EmberfrostPreferencesStore(context: Context) {
             defaultExportFormat = format,
             publishExportsToGallery = prefs.getBoolean(KEY_PUBLISH_GALLERY, true),
             embedC2paIntegrityProof = prefs.getBoolean(KEY_EMBED_C2PA, true),
+            probeVendorCapabilities = prefs.getBoolean(KEY_PROBE_VENDOR_CAPS, false),
+            enableVendorHighFps = prefs.getBoolean(KEY_ENABLE_VENDOR_HFPS, false),
             rootSettings = RootTurboSettings(
                 masterOptInEnabled = prefs.getBoolean(KEY_ROOT_MASTER, false),
                 enableDdrFactoryPinningR1 = prefs.getBoolean(KEY_ROOT_DDR_R1, false),
@@ -61,6 +65,8 @@ class EmberfrostPreferencesStore(context: Context) {
             .putString(KEY_EXPORT_FORMAT, state.defaultExportFormat.name)
             .putBoolean(KEY_PUBLISH_GALLERY, state.publishExportsToGallery)
             .putBoolean(KEY_EMBED_C2PA, state.embedC2paIntegrityProof)
+            .putBoolean(KEY_PROBE_VENDOR_CAPS, state.probeVendorCapabilities)
+            .putBoolean(KEY_ENABLE_VENDOR_HFPS, state.enableVendorHighFps)
             .putBoolean(KEY_ROOT_MASTER, state.rootSettings.masterOptInEnabled)
             .putBoolean(KEY_ROOT_DDR_R1, state.rootSettings.enableDdrFactoryPinningR1)
             .putBoolean(KEY_ROOT_AUX_R2, state.rootSettings.enableAuxLensResetpropR2)
@@ -80,6 +86,8 @@ class EmberfrostPreferencesStore(context: Context) {
         private const val KEY_EXPORT_FORMAT = "export_format"
         private const val KEY_PUBLISH_GALLERY = "publish_gallery"
         private const val KEY_EMBED_C2PA = "embed_c2pa"
+        private const val KEY_PROBE_VENDOR_CAPS = "probe_vendor_caps"
+        private const val KEY_ENABLE_VENDOR_HFPS = "enable_vendor_hfps"
         private const val KEY_ROOT_MASTER = "root_master_optin"
         private const val KEY_ROOT_DDR_R1 = "root_ddr_r1"
         private const val KEY_ROOT_AUX_R2 = "root_aux_r2"

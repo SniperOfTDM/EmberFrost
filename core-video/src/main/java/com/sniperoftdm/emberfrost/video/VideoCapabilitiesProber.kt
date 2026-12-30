@@ -89,39 +89,68 @@ object VideoCapabilitiesProber {
     }
 
     /**
-     * Queries BOTH Camera2 SCALER_STREAM_CONFIGURATION_MAP (MediaRecorder output sizes +
-     * getOutputMinFrameDuration) and MediaCodecList encoder capabilities, returning the strict
-     * intersection and a structured CapabilityAuditReport.
+     * Queries Camera2 SCALER_STREAM_CONFIGURATION_MAP (standard MediaRecorder + High-Speed video sizes),
+     * CamcorderProfile / API 31+ EncoderProfiles, optional MTK vendor keys, and MediaCodecList encoder
+     * capabilities, returning the strict intersection and a structured CapabilityAuditReport.
      */
     fun probeCameraVideoCapabilities(
         cameraManager: CameraManager,
         cameraId: String,
         codec: VideoCodecOption = VideoCodecOption.HEVC,
-        probedCodecs: List<ProbedVideoCodecInfo> = probeHardwareCodecs()
+        probedCodecs: List<ProbedVideoCodecInfo> = probeHardwareCodecs(),
+        probeVendorKeys: Boolean = false,
+        enableVendorHighFps: Boolean = false
     ): EffectiveVideoCapabilities {
         val chars = runCatching { cameraManager.getCameraCharacteristics(cameraId) }.getOrNull()
         val map = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val aeMaxFps = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.maxOfOrNull { it.upper } ?: 60
 
-        val sensorStreams = map?.getOutputSizes(MediaRecorder::class.java)
+        val highSpeedStreams = CameraCapabilitiesProbe.probeHighSpeedVideoCapabilities(map)
+        val camcorderStreams = CameraCapabilitiesProbe.probeCamcorderVideoCapabilities(cameraId)
+        val standardStreams = map?.getOutputSizes(MediaRecorder::class.java)
             ?.map { sz ->
                 val minDurNs = runCatching {
                     map.getOutputMinFrameDuration(MediaRecorder::class.java, sz)
                 }.getOrDefault(0L)
-                val maxFps = CameraCapabilitiesProbe.computeMaxFpsFromMinDurationNs(minDurNs, aeMaxFps)
-                SensorVideoStreamCapability(sz.width, sz.height, maxFps, minDurNs)
+                val hsMatchFps = highSpeedStreams.filter { it.width == sz.width && it.height == sz.height }
+                    .maxOfOrNull { it.maxFps }
+                val ccMatchFps = camcorderStreams.filter { it.width == sz.width && it.height == sz.height }
+                    .maxOfOrNull { it.maxFps }
+                val maxFps = CameraCapabilitiesProbe.resolveStreamMaxFps(
+                    minDurationNs = minDurNs,
+                    maxAeTargetFps = aeMaxFps,
+                    highSpeedMaxFps = hsMatchFps,
+                    camcorderMaxFps = ccMatchFps
+                )
+                SensorVideoStreamCapability(sz.width, sz.height, maxFps, minDurNs, false, "standard")
             }
             .orEmpty()
 
+        val mergedStreams = CameraCapabilitiesProbe.mergeSensorVideoCapabilities(
+            standardStreams, highSpeedStreams, camcorderStreams
+        )
+        val vendorProbe = if (probeVendorKeys) CameraCapabilitiesProbe.probeMtkVendorKeys(chars) else null
         val codecInfo = probedCodecs.firstOrNull { it.codec == codec }
-        return intersectFromProbed(codec, sensorStreams, codecInfo)
+        return intersectFromProbed(
+            codec = codec,
+            sensorStreams = mergedStreams,
+            probedCodec = codecInfo,
+            highSpeedStreams = highSpeedStreams,
+            camcorderStreams = camcorderStreams,
+            vendor4k60Available = vendorProbe?.vendor4k60Available == true,
+            enableVendorHighFps = enableVendorHighFps && codec == VideoCodecOption.HEVC
+        )
     }
 
     fun intersectFromProbed(
         codec: VideoCodecOption,
         sensorStreams: List<SensorVideoStreamCapability>,
-        probedCodec: ProbedVideoCodecInfo?
+        probedCodec: ProbedVideoCodecInfo?,
+        highSpeedStreams: List<SensorVideoStreamCapability> = emptyList(),
+        camcorderStreams: List<SensorVideoStreamCapability> = emptyList(),
+        vendor4k60Available: Boolean = false,
+        enableVendorHighFps: Boolean = false
     ): EffectiveVideoCapabilities {
         val codecMap = if (probedCodec != null && probedCodec.maxFpsByPreset.isNotEmpty()) {
             probedCodec.maxFpsByPreset
@@ -140,26 +169,62 @@ object VideoCapabilitiesProber {
                 SensorVideoStreamCapability(3840, 2160, 60)
             )
         }
-        return intersectCapabilities(codec, effectiveSensorStreams, codecMap)
+        return intersectCapabilities(
+            codec = codec,
+            sensorStreams = effectiveSensorStreams,
+            codecMaxFpsByPreset = codecMap,
+            highSpeedStreams = highSpeedStreams,
+            camcorderStreams = camcorderStreams,
+            vendor4k60Available = vendor4k60Available,
+            enableVendorHighFps = enableVendorHighFps
+        )
     }
 
     /**
-     * Pure JVM-testable intersection of sensor stream capabilities and MediaCodec advertised limits.
+     * Pure JVM-testable intersection of sensor stream capabilities (standard + high-speed +
+     * CamcorderProfile + opt-in vendor HFPS) and MediaCodec advertised limits.
      * Effective max is strictly min(sensor_max, codec_max) across both resolution and FPS.
      */
     fun intersectCapabilities(
         codec: VideoCodecOption,
         sensorStreams: List<SensorVideoStreamCapability>,
-        codecMaxFpsByPreset: Map<VideoResolutionPreset, Int>
+        codecMaxFpsByPreset: Map<VideoResolutionPreset, Int>,
+        highSpeedStreams: List<SensorVideoStreamCapability> = emptyList(),
+        camcorderStreams: List<SensorVideoStreamCapability> = emptyList(),
+        vendor4k60Available: Boolean = false,
+        enableVendorHighFps: Boolean = false
     ): EffectiveVideoCapabilities {
+        val combinedSensor = buildList {
+            addAll(sensorStreams)
+            addAll(highSpeedStreams.map { it.copy(requiresHighSpeedSession = true) })
+            addAll(camcorderStreams)
+            if (vendor4k60Available && enableVendorHighFps && codec == VideoCodecOption.HEVC) {
+                add(SensorVideoStreamCapability(3840, 2160, 60, 16_666_667L, false, "mtk_vendor"))
+            }
+        }
+
         val sensorMaxByPreset = LinkedHashMap<VideoResolutionPreset, Int>()
+        val standardMaxByPreset = LinkedHashMap<VideoResolutionPreset, Int>()
+        val highSpeedSizesByPreset = LinkedHashMap<VideoResolutionPreset, Pair<Int, Int>>()
+
         for (preset in VideoResolutionPreset.entries) {
-            val matching = sensorStreams.filter { it.width >= preset.width && it.height >= preset.height }
-            val exactOrClosest = sensorStreams.filter { it.width == preset.width && it.height == preset.height }
+            val matching = combinedSensor.filter { it.width >= preset.width && it.height >= preset.height }
+            val exactOrClosest = combinedSensor.filter { it.width == preset.width && it.height == preset.height }
             val candidates = exactOrClosest.ifEmpty { matching }
             val maxFps = candidates.maxOfOrNull { it.maxFps }
             if (maxFps != null && maxFps > 0) {
                 sensorMaxByPreset[preset] = maxFps
+            }
+
+            val stdCandidates = candidates.filter { !it.requiresHighSpeedSession }
+            val stdMax = stdCandidates.maxOfOrNull { it.maxFps }
+            if (stdMax != null && stdMax > 0) {
+                standardMaxByPreset[preset] = stdMax
+            }
+
+            val hsExact = combinedSensor.filter { it.requiresHighSpeedSession && it.width == preset.width && it.height == preset.height }
+            hsExact.maxByOrNull { it.maxFps }?.let {
+                highSpeedSizesByPreset[preset] = it.width to it.height
             }
         }
 
@@ -168,6 +233,14 @@ object VideoCapabilitiesProber {
         val sensorTopFps = snapFpsToStandardMax(sensorMaxByPreset[sensorTopPreset] ?: 30)
         val sensorMax = VideoModeCapability(sensorTopPreset.width, sensorTopPreset.height, sensorTopFps)
 
+        val hsTop = highSpeedStreams.maxWithOrNull(
+            compareBy<SensorVideoStreamCapability> { it.width.toLong() * it.height.toLong() }.thenBy { it.maxFps }
+        )?.let { VideoModeCapability(it.width, it.height, snapFpsToStandardMax(it.maxFps)) }
+
+        val ccTop = camcorderStreams.maxWithOrNull(
+            compareBy<SensorVideoStreamCapability> { it.width.toLong() * it.height.toLong() }.thenBy { it.maxFps }
+        )?.let { VideoModeCapability(it.width, it.height, snapFpsToStandardMax(it.maxFps)) }
+
         val codecTopPreset = codecMaxFpsByPreset.keys.maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: VideoResolutionPreset.FHD_1080P
         val codecTopFps = snapFpsToStandardMax(codecMaxFpsByPreset[codecTopPreset] ?: 30)
@@ -175,6 +248,7 @@ object VideoCapabilitiesProber {
 
         val supportedRes = mutableListOf<VideoResolutionPreset>()
         val supportedFpsMap = LinkedHashMap<VideoResolutionPreset, List<Int>>()
+        val hsRequiredPairs = LinkedHashSet<Pair<VideoResolutionPreset, Int>>()
 
         for (preset in VideoResolutionPreset.entries) {
             val sFps = sensorMaxByPreset[preset] ?: continue
@@ -183,6 +257,12 @@ object VideoCapabilitiesProber {
             val options = STANDARD_FPS_OPTIONS.filter { it <= effFps }.ifEmpty { listOf(30) }
             supportedRes.add(preset)
             supportedFpsMap[preset] = options
+            val stdCap = standardMaxByPreset[preset] ?: 0
+            for (fps in options) {
+                if (fps > stdCap && preset in highSpeedSizesByPreset) {
+                    hsRequiredPairs.add(preset to fps)
+                }
+            }
         }
 
         if (supportedRes.isEmpty()) {
@@ -214,8 +294,13 @@ object VideoCapabilitiesProber {
                 sensorMax = sensorMax,
                 codecMax = codecMax,
                 effectiveMax = effectiveMax,
-                reasonIfClamped = reason
-            )
+                reasonIfClamped = reason,
+                highSpeedMax = hsTop,
+                camcorderMax = ccTop,
+                vendor4k60Available = vendor4k60Available
+            ),
+            highSpeedRequiredPairs = hsRequiredPairs,
+            highSpeedSizesByPreset = highSpeedSizesByPreset
         )
     }
 

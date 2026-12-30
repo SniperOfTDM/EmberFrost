@@ -39,7 +39,86 @@ data class BurstCapturePlan(
 )
 
 /**
- * Live 256-bin Luma + Highlight/Shadow clipping telemetry snapshot streamed at 30-60 Hz
+ * Per-channel sensor clipping percentages (MotionCam-style clipping monitor).
+ * Computed over YUV preview RGB >= 250 or RAW16 >= 98% of sensor white level.
+ */
+data class SensorClippingStats(
+    val redClipPct: Double = 0.0,
+    val greenClipPct: Double = 0.0,
+    val blueClipPct: Double = 0.0,
+    val isRawDomain: Boolean = false
+) {
+    fun formatReadout(): String =
+        "R %.1f%% G %.1f%% B %.1f%%".format(java.util.Locale.US, redClipPct, greenClipPct, blueClipPct)
+
+    companion object {
+        /**
+         * Computes per-channel clipped-pixel percentages (R, G, B >= [rgbThreshold], default 250)
+         * from a YUV_420_888 preview frame without heap allocations.
+         */
+        fun fromYuv420Planes(
+            yBytes: ByteArray,
+            uBytes: ByteArray,
+            vBytes: ByteArray,
+            width: Int,
+            height: Int,
+            uRowStride: Int,
+            uPixelStride: Int,
+            vRowStride: Int,
+            vPixelStride: Int,
+            rgbThreshold: Int = 250,
+            step: Int = 2
+        ): SensorClippingStats {
+            if (width <= 0 || height <= 0 || yBytes.size < width * height) {
+                return SensorClippingStats()
+            }
+            val s = step.coerceAtLeast(1)
+            var total = 0
+            var rClip = 0
+            var gClip = 0
+            var bClip = 0
+            var y = 0
+            while (y < height) {
+                val yRow = y * width
+                val uvY = y shr 1
+                val uRow = uvY * uRowStride
+                val vRow = uvY * vRowStride
+                var x = 0
+                while (x < width) {
+                    val yVal = yBytes[yRow + x].toInt() and 0xFF
+                    val uvX = x shr 1
+                    val uIdx = uRow + uvX * uPixelStride
+                    val vIdx = vRow + uvX * vPixelStride
+                    val uVal = if (uIdx in uBytes.indices) (uBytes[uIdx].toInt() and 0xFF) - 128 else 0
+                    val vVal = if (vIdx in vBytes.indices) (vBytes[vIdx].toInt() and 0xFF) - 128 else 0
+
+                    // BT.601 integer approximation for fast preview clipping detection
+                    val r = (yVal + ((359 * vVal) shr 8)).coerceIn(0, 255)
+                    val g = (yVal - ((88 * uVal + 183 * vVal) shr 8)).coerceIn(0, 255)
+                    val b = (yVal + ((454 * uVal) shr 8)).coerceIn(0, 255)
+
+                    if (r >= rgbThreshold) rClip++
+                    if (g >= rgbThreshold) gClip++
+                    if (b >= rgbThreshold) bClip++
+                    total++
+                    x += s
+                }
+                y += s
+            }
+            if (total == 0) return SensorClippingStats()
+            val scale = 100.0 / total.toDouble()
+            return SensorClippingStats(
+                redClipPct = rClip * scale,
+                greenClipPct = gClip * scale,
+                blueClipPct = bClip * scale,
+                isRawDomain = false
+            )
+        }
+    }
+}
+
+/**
+ * Live 256-bin Luma/RAW + Highlight/Shadow clipping telemetry snapshot streamed at 30-60 Hz
  * to power the MotionCam-style HUD histogram canvas and clipping LED bar.
  */
 data class LiveHistogramSnapshot(
@@ -47,12 +126,20 @@ data class LiveHistogramSnapshot(
     val maxBinCount: Int,
     val clippedFraction: Double,
     val crushedFraction: Double,
-    val meanLuma: Double
+    val meanLuma: Double,
+    val isRawDomain: Boolean = false
 ) {
+    /** Total bin count normalized to percentage (always 100.0% when non-empty). */
+    fun totalBinPercentage(): Double {
+        var sum = 0L
+        for (b in bins256) sum += b
+        return if (sum > 0L) 100.0 else 0.0
+    }
+
     companion object {
         fun fromYPlane(yPlane: ByteArray, stride: Int = 2): LiveHistogramSnapshot {
             val bins = IntArray(256)
-            if (yPlane.isEmpty()) return LiveHistogramSnapshot(bins, 1, 0.0, 0.0, 0.0)
+            if (yPlane.isEmpty()) return LiveHistogramSnapshot(bins, 1, 0.0, 0.0, 0.0, false)
             val step = stride.coerceAtLeast(1)
             var count = 0
             var sum = 0L
@@ -71,7 +158,79 @@ data class LiveHistogramSnapshot(
             var maxBin = 1
             for (b in bins) if (b > maxBin) maxBin = b
             val inv = 1.0 / count.coerceAtLeast(1).toDouble()
-            return LiveHistogramSnapshot(bins, maxBin, clip * inv, crush * inv, sum * inv)
+            return LiveHistogramSnapshot(bins, maxBin, clip * inv, crush * inv, sum * inv, false)
+        }
+
+        /**
+         * Builds a 256-bin normalized RAW histogram and per-channel RGGB clipping readout
+         * (clipped >= 98% of whiteLevel) from 10/12/16-bit Bayer RAW samples.
+         */
+        fun fromRaw16(
+            rawPixels: ShortArray,
+            width: Int,
+            height: Int,
+            whiteLevel: Int = 1023,
+            blackLevel: Int = 64,
+            stride: Int = 4
+        ): Pair<LiveHistogramSnapshot, SensorClippingStats> {
+            val bins = IntArray(256)
+            if (rawPixels.isEmpty() || width <= 0 || height <= 0) {
+                return LiveHistogramSnapshot(bins, 1, 0.0, 0.0, 0.0, true) to SensorClippingStats(isRawDomain = true)
+            }
+            val safeWhite = whiteLevel.coerceAtLeast(blackLevel + 1)
+            val range = (safeWhite - blackLevel).toDouble()
+            val clipThresh = (safeWhite * 0.98).toInt()
+            val crushThresh = blackLevel + ((safeWhite - blackLevel) * 0.02).toInt()
+            val step = (stride.coerceAtLeast(2) / 2) * 2
+
+            var count = 0
+            var sumBin = 0L
+            var clipAll = 0
+            var crushAll = 0
+            var rCount = 0; var rClip = 0
+            var gCount = 0; var gClip = 0
+            var bCount = 0; var bClip = 0
+
+            var y = 0
+            while (y + 1 < height) {
+                val row0 = y * width
+                val row1 = (y + 1) * width
+                var x = 0
+                while (x + 1 < width) {
+                    val vR = rawPixels[row0 + x].toInt() and 0xFFFF
+                    val vG1 = rawPixels[row0 + x + 1].toInt() and 0xFFFF
+                    val vG2 = rawPixels[row1 + x].toInt() and 0xFFFF
+                    val vB = rawPixels[row1 + x + 1].toInt() and 0xFFFF
+
+                    rCount++; if (vR >= clipThresh) rClip++
+                    gCount += 2; if (vG1 >= clipThresh) gClip++; if (vG2 >= clipThresh) gClip++
+                    bCount++; if (vB >= clipThresh) bClip++
+
+                    val vals = intArrayOf(vR, vG1, vG2, vB)
+                    for (v in vals) {
+                        val norm = (((v - blackLevel) / range) * 255.0).toInt().coerceIn(0, 255)
+                        bins[norm]++
+                        sumBin += norm
+                        if (v >= clipThresh) clipAll++
+                        if (v <= crushThresh) crushAll++
+                        count++
+                    }
+                    x += step
+                }
+                y += step
+            }
+
+            var maxBin = 1
+            for (b in bins) if (b > maxBin) maxBin = b
+            val inv = 1.0 / count.coerceAtLeast(1).toDouble()
+            val hist = LiveHistogramSnapshot(bins, maxBin, clipAll * inv, crushAll * inv, sumBin * inv, isRawDomain = true)
+            val clipStats = SensorClippingStats(
+                redClipPct = if (rCount > 0) (rClip * 100.0) / rCount else 0.0,
+                greenClipPct = if (gCount > 0) (gClip * 100.0) / gCount else 0.0,
+                blueClipPct = if (bCount > 0) (bClip * 100.0) / bCount else 0.0,
+                isRawDomain = true
+            )
+            return hist to clipStats
         }
     }
 }

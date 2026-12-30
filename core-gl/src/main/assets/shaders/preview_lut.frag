@@ -30,6 +30,7 @@ uniform float uLoupeZoom;           // 4.0 .. 8.0
 uniform vec2 uTexelSize;            // (1/width, 1/height)
 uniform float uDesqueezeFactor;     // 1.0 (off), 1.33, 1.5, 1.8, 2.0 anamorphic horizontal desqueeze
 uniform int uLogPreviewMode;        // 0 = Rec.709, 1 = HLG10->SDR, 2 = S-Log3->709, 3 = V-Log->709
+uniform int uClippingMapOn;         // 0 = off, 1 = per-channel additive R/G/B sensor clipping map
 
 float luma709(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -134,8 +135,17 @@ void main() {
         }
     }
 
+    vec3 srcRaw = texture(uCameraTex, sampleUv).rgb;
     vec3 outColor = sampleAndGrade(sampleUv);
-    float yLuma = luma709(texture(uCameraTex, sampleUv).rgb);
+    float yLuma = luma709(srcRaw);
+
+    // Per-channel Sensor Clipping Map (additive R/G/B paint where channel >= 250/255)
+    if (uClippingMapOn != 0) {
+        vec3 clipMask = step(vec3(250.0 / 255.0), srcRaw);
+        if (dot(clipMask, vec3(1.0)) > 0.5) {
+            outColor = clamp(outColor * 0.25 + clipMask, 0.0, 1.0);
+        }
+    }
 
     // Editable 11-zone Cinema False Color IRE exposure monitor
     if (uFalseColorOn != 0) {
