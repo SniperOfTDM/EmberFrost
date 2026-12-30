@@ -11,7 +11,7 @@ data class EmberfrostUserPrefs(
     val leftHandedErgonomics: Boolean = false,
     val defaultCinemaHudPro: Boolean = false,
     val hapticsEnabled: Boolean = true,
-    val defaultExportFormat: ExportFormat = ExportFormat.JPEG_ONLY,
+    val defaultExportFormat: ExportFormat = ExportFormat.JPEG_C2PA,
     val publishExportsToGallery: Boolean = true,
     val embedC2paIntegrityProof: Boolean = true,
     val rootSettings: RootTurboSettings = RootTurboSettings()
@@ -26,9 +26,9 @@ class EmberfrostPreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): EmberfrostUserPrefs {
-        val formatName = prefs.getString(KEY_EXPORT_FORMAT, ExportFormat.JPEG_ONLY.name)
+        val formatName = prefs.getString(KEY_EXPORT_FORMAT, ExportFormat.JPEG_C2PA.name)
         val format = runCatching { ExportFormat.valueOf(formatName ?: "") }
-            .getOrDefault(ExportFormat.JPEG_ONLY)
+            .getOrDefault(ExportFormat.JPEG_C2PA)
 
         return EmberfrostUserPrefs(
             defaultSimpleMode = prefs.getBoolean(KEY_DEFAULT_SIMPLE_MODE, true),
