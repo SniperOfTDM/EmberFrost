@@ -20,6 +20,7 @@
 #include "nature/focus_stack.hpp"
 #include "nature/virtual_gnd.hpp"
 #include "nature/virtual_nd.hpp"
+#include "jni/computational_bridge.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -905,6 +906,180 @@ void test_audio_clip_guard_limiter() {
     std::cout << "[PASS] test_audio_clip_guard_limiter (GR=" << res.max_gain_reduction_db << " dB, peak=" << res.output_peak_dbfs << " dBFS)\n";
 }
 
+// ---------------------------------------------------------------------------
+// Tests 20-27: Sprint E Stage 1 JNI-shape computational bridge verification
+// ---------------------------------------------------------------------------
+void test_jni_radiance_merge() {
+    const int w = 16, h = 16, ch = 1;
+    const size_t n = static_cast<size_t>(w) * h * ch;
+    std::vector<float> stacked(n * 3);
+    const double exps[3] = {0.005, 0.020, 0.080};
+    const double isos[3] = {100.0, 100.0, 100.0};
+    // True scene radiance = 25.0 -> short=0.125, mid=0.50, long=2.0(clipped)
+    for (size_t i = 0; i < n; ++i) {
+        stacked[0 * n + i] = 0.125f;
+        stacked[1 * n + i] = 0.500f;
+        stacked[2 * n + i] = 1.000f; // clipped
+    }
+    // Inject ghost outlier into pixel 42 on frames 0 and 2 (majority disagree with ref=1)
+    stacked[0 * n + 42] = 0.90f;
+    stacked[2 * n + 42] = 0.01f;
+
+    auto out = bridge_radiance_merge(stacked.data(), 3, w, h, ch, 0, exps, isos, 1e-4f, 1e-6f, 1, 3.0f, true);
+    check_true("jni_radiance_size", out.size() == n);
+    check_near("jni_radiance_val", out[10], 25.0, 0.5);
+    check_near("jni_radiance_ghost_prefers_ref", out[42], 25.0, 0.5);
+    std::cout << "[PASS] test_jni_radiance_merge\n";
+}
+
+void test_jni_tile_align() {
+    const int w = 96, h = 96;
+    std::vector<uint8_t> ref(w * h), tgt(w * h);
+    auto pattern = [](int x, int y) -> uint8_t {
+        const double v = 128.0 + 60.0 * std::sin(x * 0.13) * std::cos(y * 0.11)
+            + 40.0 * std::sin((x + y) * 0.07);
+        return static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
+    };
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            ref[y * w + x] = pattern(x, y);
+            tgt[y * w + x] = pattern(x - 3, y + 2);
+        }
+    }
+    auto packed = bridge_tile_align(ref.data(), tgt.data(), w, h, 3, 16, 4, 24.0f);
+    check_true("jni_tile_align_nonempty", packed.size() > 2);
+    const int gw = static_cast<int>(packed[0]);
+    const int gh = static_cast<int>(packed[1]);
+    check_true("jni_tile_align_dims", packed.size() == static_cast<size_t>(2 + 2 * gw * gh));
+    const int center = (gh / 2) * gw + (gw / 2);
+    const float u = packed[2 + center];
+    const float v = packed[2 + gw * gh + center];
+    check_near("jni_tile_align_u", u, 3.0, 0.6);
+    check_near("jni_tile_align_v", v, -2.0, 0.6);
+    std::cout << "[PASS] test_jni_tile_align (u=" << u << ", v=" << v << ")\n";
+}
+
+void test_jni_rolling_shutter_strips() {
+    std::vector<double> gyro;
+    for (int i = 0; i <= 100; ++i) {
+        double t = i * 0.001;
+        gyro.push_back(t); gyro.push_back(0.0); gyro.push_back(0.5 * t); gyro.push_back(0.0);
+    }
+    auto homos = bridge_rolling_shutter_strips(
+        3000.0, 3000.0, 2000.0, 1500.0, gyro.data(), 101, 0.0, 0.033, 0.020, 3000, 16
+    );
+    check_true("jni_rs_count", homos.size() == 16 * 9);
+    // H(2,2) should be ~1.0 for every strip
+    check_near("jni_rs_h22", homos[8], 1.0, 1e-3);
+    std::cout << "[PASS] test_jni_rolling_shutter_strips\n";
+}
+
+void test_jni_focus_stack() {
+    const int w = 32, h = 32;
+    const size_t n = static_cast<size_t>(w) * h * 3;
+    std::vector<float> stacked(n * 2, 0.2f);
+    // Frame 0 sharp on left half (checkerboard), Frame 1 sharp on right half
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float chk = ((x + y) % 2 == 0) ? 0.8f : 0.1f;
+            const size_t idx = (static_cast<size_t>(y) * w + x) * 3;
+            const float v0 = (x < w / 2) ? chk : 0.45f;
+            const float v1 = (x >= w / 2) ? chk : 0.45f;
+            for (int c = 0; c < 3; ++c) {
+                stacked[0 * n + idx + c] = v0;
+                stacked[1 * n + idx + c] = v1;
+            }
+        }
+    }
+    auto fused = bridge_focus_stack(stacked.data(), 2, w, h, 3, 12.0f, false);
+    check_true("jni_focus_stack_size", fused.size() == n);
+    // Both left and right halves should retain sharp contrast
+    float left_diff = std::abs(fused[(16 * w + 6) * 3] - fused[(16 * w + 7) * 3]);
+    float right_diff = std::abs(fused[(16 * w + 24) * 3] - fused[(16 * w + 25) * 3]);
+    check_true("jni_focus_stack_left_sharp", left_diff > 0.25f);
+    check_true("jni_focus_stack_right_sharp", right_diff > 0.25f);
+    std::cout << "[PASS] test_jni_focus_stack\n";
+}
+
+void test_jni_virtual_nd() {
+    const int w = 24, h = 24;
+    const size_t n = static_cast<size_t>(w) * h * 3;
+    std::vector<float> stacked(n * 3, 0.3f);
+    // Frame 1 has high edge energy (splash)
+    for (int y = 4; y < 20; ++y) {
+        for (int x = 4; x < 20; ++x) {
+            const float v = ((x + y) % 2 == 0) ? 0.95f : 0.05f;
+            const size_t idx = (static_cast<size_t>(y) * w + x) * 3;
+            stacked[1 * n + idx + 0] = v;
+            stacked[1 * n + idx + 1] = v;
+            stacked[1 * n + idx + 2] = v;
+        }
+    }
+    int peak_idx = -1;
+    auto merged = bridge_virtual_nd(stacked.data(), 3, w, h, nullptr, nullptr, 2, true, &peak_idx);
+    check_true("jni_virtual_nd_size", merged.size() == n);
+    check_true("jni_virtual_nd_peak_idx", peak_idx == 1);
+    std::cout << "[PASS] test_jni_virtual_nd (peak=" << peak_idx << ")\n";
+}
+
+void test_jni_bayer_kernel_merge() {
+    const int w = 16, h = 16;
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<float> stacked(n * 3);
+    for (int f = 0; f < 3; ++f) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const int c = bayer_channel_at(x, y, BayerPattern::RGGB);
+                stacked[static_cast<size_t>(f) * n + y * w + x] = (c == 0) ? 0.6f : ((c == 3) ? 0.2f : 0.4f);
+            }
+        }
+    }
+    const float shifts[6] = {0.0f, 0.0f, 0.25f, 0.0f, 0.0f, 0.25f};
+    auto rgb = bridge_bayer_kernel_merge(stacked.data(), 3, w, h, 0, 0, shifts, 0.75f, 1.5f, 0.08f);
+    check_true("jni_bayer_merge_size", rgb.size() == n * 3);
+    const size_t mid = (8 * w + 8) * 3;
+    check_near("jni_bayer_merge_r", rgb[mid + 0], 0.6, 0.08);
+    check_near("jni_bayer_merge_g", rgb[mid + 1], 0.4, 0.08);
+    check_near("jni_bayer_merge_b", rgb[mid + 2], 0.2, 0.08);
+    std::cout << "[PASS] test_jni_bayer_kernel_merge\n";
+}
+
+void test_jni_guided_filter() {
+    const int w = 16, h = 16;
+    std::vector<float> guide(w * h, 0.2f);
+    std::vector<float> mask(4 * 4, 0.0f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = w / 2; x < w; ++x) guide[y * w + x] = 0.9f;
+    }
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 2; x < 4; ++x) mask[y * 4 + x] = 1.0f;
+    }
+    auto refined = bridge_guided_filter(guide.data(), w, h, mask.data(), 4, 4, 2, 1e-3f);
+    check_true("jni_guided_filter_size", refined.size() == static_cast<size_t>(w * h));
+    check_true("jni_guided_filter_left_low", refined[8 * w + 2] < 0.25f);
+    check_true("jni_guided_filter_right_high", refined[8 * w + 13] > 0.75f);
+    std::cout << "[PASS] test_jni_guided_filter\n";
+}
+
+void test_jni_super_res_and_fallback() {
+    const int w = 16, h = 16;
+    const size_t n = static_cast<size_t>(w) * h * 3;
+    std::vector<float> stacked(n * 4, 0.5f);
+    // 4 frames covering all 4 sub-pixel quadrants with micro-shifts <= 0.5px -> achieves real super-res
+    const float good_shifts[8] = {0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.5f, 0.45f, 0.45f};
+    auto sr = bridge_super_res_2x(stacked.data(), 4, w, h, good_shifts, 0);
+    check_true("jni_super_res_achieved", sr.achieved_super_res);
+    check_true("jni_super_res_2x_size", sr.rgb_2x.size() == static_cast<size_t>(w * 2 * h * 2 * 3));
+    check_near("jni_super_res_value", sr.rgb_2x[(16 * w * 2 + 16) * 3], 0.5, 0.05);
+
+    // Zero shifts (identical frames, only 1 quadrant covered) -> honest fallback to Lanczos-3 2x
+    const float zero_shifts[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    auto fb = bridge_super_res_2x(stacked.data(), 4, w, h, zero_shifts, 0);
+    check_true("jni_super_res_honest_fallback", !fb.achieved_super_res);
+    check_true("jni_super_res_fallback_2x_size", fb.rgb_2x.size() == static_cast<size_t>(w * 2 * h * 2 * 3));
+    std::cout << "[PASS] test_jni_super_res_and_fallback\n";
+}
+
 } // namespace
 
 int main() {
@@ -927,6 +1102,14 @@ int main() {
     test_isobmff_tmcd_patcher();
     test_audio_vu_ppm_metering();
     test_audio_clip_guard_limiter();
+    test_jni_radiance_merge();
+    test_jni_tile_align();
+    test_jni_rolling_shutter_strips();
+    test_jni_focus_stack();
+    test_jni_virtual_nd();
+    test_jni_bayer_kernel_merge();
+    test_jni_guided_filter();
+    test_jni_super_res_and_fallback();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";

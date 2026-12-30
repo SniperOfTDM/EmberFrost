@@ -134,6 +134,114 @@ object EmberfrostNative {
         evSkyTrim: Float
     ): FloatArray?
 
+    /** M1 / N6 Noise-weighted linear radiance merge with optional majority ghost rejection. */
+    external fun radianceMerge(
+        stackedFrames: FloatArray,
+        frameCount: Int,
+        width: Int,
+        height: Int,
+        channels: Int,
+        bayerPattern: Int,
+        exposureSec: DoubleArray,
+        isos: DoubleArray,
+        noiseScale: Float = 1e-4f,
+        noiseOffset: Float = 1e-6f,
+        referenceIndex: Int = 0,
+        kMot: Float = 3.0f,
+        enableGhostRejection: Boolean = true
+    ): FloatArray?
+
+    /** Coarse-to-fine tile pyramid alignment; returns [gridW, gridH, u..., v...] with motion-rejected tiles zeroed. */
+    external fun tileAlign(
+        refLuma: ByteArray,
+        targetLuma: ByteArray,
+        width: Int,
+        height: Int,
+        numLevels: Int = 3,
+        tileSize: Int = 16,
+        searchRadius: Int = 4,
+        maxMotionPx: Float = 24.0f
+    ): FloatArray?
+
+    /** Rolling-shutter strip homographies (returns numStrips * 9 row-major doubles). */
+    external fun rollingShutterStrips(
+        fx: Double,
+        fy: Double,
+        cx: Double,
+        cy: Double,
+        gyroSamplesFlat: DoubleArray,
+        tRefStartSec: Double,
+        tTargetStartSec: Double,
+        tReadoutSec: Double,
+        frameHeightPx: Int,
+        numStrips: Int = 16
+    ): DoubleArray?
+
+    /** N2 Handheld focus-stacking Laplacian pyramid sharpness fusion across N interleaved linear RGB frames. */
+    external fun focusStack(
+        stackedRgbFrames: FloatArray,
+        frameCount: Int,
+        width: Int,
+        height: Int,
+        pyramidLevels: Int = 5,
+        betaF: Float = 12.0f,
+        compensateBreathing: Boolean = true
+    ): FloatArray?
+
+    /** N3 Motion-selective virtual ND average + optional Peak Splash Freeze. */
+    external fun virtualNd(
+        stackedRgbFrames: FloatArray,
+        frameCount: Int,
+        width: Int,
+        height: Int,
+        waterMask: FloatArray?,
+        skyMask: FloatArray?,
+        subSteps: Int = 4,
+        peakSplashFreeze: Boolean = false,
+        outPeakSplashIndex: IntArray? = null
+    ): FloatArray?
+
+    /** P4 Multi-frame pre-demosaic anisotropic Bayer kernel regression merge -> interleaved linear RGB. */
+    external fun bayerKernelMerge(
+        stackedCfaFrames: FloatArray,
+        frameCount: Int,
+        width: Int,
+        height: Int,
+        bayerPattern: Int,
+        referenceIndex: Int = 0,
+        frameShiftsXy: FloatArray? = null,
+        kBase: Float = 0.75f,
+        cA: Float = 1.5f,
+        robustSigma: Float = 0.08f
+    ): FloatArray?
+
+    /** M4 Guided Filter O(N) edge-preserving mask refinement. */
+    external fun guidedFilter(
+        guideLuma: FloatArray,
+        width: Int,
+        height: Int,
+        maskRaw: FloatArray,
+        maskW: Int,
+        maskH: Int,
+        radius: Int = 8,
+        eps: Float = 1e-3f
+    ): FloatArray?
+
+    /**
+     * Multi-frame 2x super-resolution on a 2x denser grid.
+     * Sets outAchievedFlag[0] = 1 when real sub-pixel super-res succeeded, or 0 when
+     * coverage/alignment fell back honestly to merged + Lanczos-3 2x enlarge.
+     */
+    external fun superResolve2x(
+        stackedRgbFrames: FloatArray,
+        frameCount: Int,
+        width: Int,
+        height: Int,
+        frameShiftsXy: FloatArray?,
+        referenceIndex: Int = 0,
+        outAchievedFlag: IntArray? = null
+    ): FloatArray?
+
     external fun float32ToFloat16Array(values: FloatArray): ShortArray?
 
     external fun float16ToFloat32Array(halfValues: ShortArray): FloatArray?

@@ -22,6 +22,7 @@
 #include "nature/focus_stack.hpp"
 #include "nature/virtual_gnd.hpp"
 #include "nature/virtual_nd.hpp"
+#include "jni/computational_bridge.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -502,16 +503,261 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_blendSemanticVirtual
 }
 
 JNIEXPORT jfloatArray JNICALL
-Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_floatRgbToHalfPacked(
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_radianceMerge(
     JNIEnv* env,
     jobject /* thiz */,
-    jfloatArray linearRgb,
+    jfloatArray stackedFrames,
+    jint frameCount,
     jint width,
-    jint height
+    jint height,
+    jint channels,
+    jint bayerPattern,
+    jdoubleArray exposureSec,
+    jdoubleArray isos,
+    jfloat noiseScale,
+    jfloat noiseOffset,
+    jint referenceIndex,
+    jfloat kMot,
+    jboolean enableGhostRejection
 ) {
-    // Kept for completeness; actual half-float conversion returns shortArray via float32ToFloat16Array
-    (void)env; (void)linearRgb; (void)width; (void)height;
-    return nullptr;
+    if (stackedFrames == nullptr || exposureSec == nullptr || isos == nullptr || frameCount <= 0) return nullptr;
+    if (channels != 1 && channels != 3) return nullptr;
+    if (!validate_image_buffer(width, height, channels * frameCount, env->GetArrayLength(stackedFrames))) return nullptr;
+    if (env->GetArrayLength(exposureSec) < frameCount || env->GetArrayLength(isos) < frameCount) return nullptr;
+
+    std::vector<float> frames;
+    if (!copy_jfloat_array(env, stackedFrames, frames)) return nullptr;
+    std::vector<double> exp_v(static_cast<size_t>(frameCount));
+    std::vector<double> iso_v(static_cast<size_t>(frameCount));
+    env->GetDoubleArrayRegion(exposureSec, 0, frameCount, exp_v.data());
+    env->GetDoubleArrayRegion(isos, 0, frameCount, iso_v.data());
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
+
+    auto merged = emberfrost::bridge_radiance_merge(
+        frames.data(), frameCount, width, height, channels, bayerPattern,
+        exp_v.data(), iso_v.data(), noiseScale, noiseOffset,
+        referenceIndex, kMot, enableGhostRejection == JNI_TRUE
+    );
+    return merged.empty() ? nullptr : make_float_array(env, merged);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_tileAlign(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray refLuma,
+    jbyteArray targetLuma,
+    jint width,
+    jint height,
+    jint numLevels,
+    jint tileSize,
+    jint searchRadius,
+    jfloat maxMotionPx
+) {
+    if (refLuma == nullptr || targetLuma == nullptr) return nullptr;
+    if (!validate_image_buffer(width, height, 1, env->GetArrayLength(refLuma)) ||
+        !validate_image_buffer(width, height, 1, env->GetArrayLength(targetLuma))) return nullptr;
+    const jsize n = env->GetArrayLength(refLuma);
+    std::vector<uint8_t> ref_b(static_cast<size_t>(n));
+    std::vector<uint8_t> tgt_b(static_cast<size_t>(n));
+    env->GetByteArrayRegion(refLuma, 0, n, reinterpret_cast<jbyte*>(ref_b.data()));
+    env->GetByteArrayRegion(targetLuma, 0, n, reinterpret_cast<jbyte*>(tgt_b.data()));
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
+
+    auto flow = emberfrost::bridge_tile_align(
+        ref_b.data(), tgt_b.data(), width, height, numLevels, tileSize, searchRadius, maxMotionPx
+    );
+    return flow.empty() ? nullptr : make_float_array(env, flow);
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_rollingShutterStrips(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jdouble fx,
+    jdouble fy,
+    jdouble cx,
+    jdouble cy,
+    jdoubleArray gyroSamplesFlat,
+    jdouble tRefStartSec,
+    jdouble tTargetStartSec,
+    jdouble tReadoutSec,
+    jint frameHeightPx,
+    jint numStrips
+) {
+    std::vector<double> gyro;
+    int sample_count = 0;
+    if (gyroSamplesFlat != nullptr) {
+        const jsize len = env->GetArrayLength(gyroSamplesFlat);
+        if (len >= 4 && (len % 4) == 0) {
+            gyro.resize(static_cast<size_t>(len));
+            env->GetDoubleArrayRegion(gyroSamplesFlat, 0, len, gyro.data());
+            if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
+            sample_count = static_cast<int>(len / 4);
+        }
+    }
+    auto homos = emberfrost::bridge_rolling_shutter_strips(
+        fx, fy, cx, cy, gyro.empty() ? nullptr : gyro.data(), sample_count,
+        tRefStartSec, tTargetStartSec, tReadoutSec, frameHeightPx, numStrips
+    );
+    if (homos.empty()) return nullptr;
+    jdoubleArray out = env->NewDoubleArray(static_cast<jsize>(homos.size()));
+    if (out != nullptr) {
+        env->SetDoubleArrayRegion(out, 0, static_cast<jsize>(homos.size()), homos.data());
+    }
+    return out;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_focusStack(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray stackedRgbFrames,
+    jint frameCount,
+    jint width,
+    jint height,
+    jint pyramidLevels,
+    jfloat betaF,
+    jboolean compensateBreathing
+) {
+    if (stackedRgbFrames == nullptr || frameCount <= 0) return nullptr;
+    if (!validate_image_buffer(width, height, 3 * frameCount, env->GetArrayLength(stackedRgbFrames))) return nullptr;
+    std::vector<float> frames;
+    if (!copy_jfloat_array(env, stackedRgbFrames, frames)) return nullptr;
+    auto fused = emberfrost::bridge_focus_stack(
+        frames.data(), frameCount, width, height, pyramidLevels, betaF, compensateBreathing == JNI_TRUE
+    );
+    return fused.empty() ? nullptr : make_float_array(env, fused);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_virtualNd(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray stackedRgbFrames,
+    jint frameCount,
+    jint width,
+    jint height,
+    jfloatArray waterMask,
+    jfloatArray skyMask,
+    jint subSteps,
+    jboolean peakSplashFreeze,
+    jintArray outPeakSplashIndex
+) {
+    if (stackedRgbFrames == nullptr || frameCount <= 0) return nullptr;
+    if (!validate_image_buffer(width, height, 3 * frameCount, env->GetArrayLength(stackedRgbFrames))) return nullptr;
+    std::vector<float> frames;
+    if (!copy_jfloat_array(env, stackedRgbFrames, frames)) return nullptr;
+
+    std::vector<float> water, sky;
+    const float* water_ptr = nullptr;
+    const float* sky_ptr = nullptr;
+    if (waterMask != nullptr && validate_image_buffer(width, height, 1, env->GetArrayLength(waterMask))) {
+        if (copy_jfloat_array(env, waterMask, water)) water_ptr = water.data();
+    }
+    if (skyMask != nullptr && validate_image_buffer(width, height, 1, env->GetArrayLength(skyMask))) {
+        if (copy_jfloat_array(env, skyMask, sky)) sky_ptr = sky.data();
+    }
+
+    int peak_idx = 0;
+    auto merged = emberfrost::bridge_virtual_nd(
+        frames.data(), frameCount, width, height, water_ptr, sky_ptr,
+        subSteps, peakSplashFreeze == JNI_TRUE, &peak_idx
+    );
+    if (outPeakSplashIndex != nullptr && env->GetArrayLength(outPeakSplashIndex) >= 1) {
+        const jint v = static_cast<jint>(peak_idx);
+        env->SetIntArrayRegion(outPeakSplashIndex, 0, 1, &v);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    return merged.empty() ? nullptr : make_float_array(env, merged);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_bayerKernelMerge(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray stackedCfaFrames,
+    jint frameCount,
+    jint width,
+    jint height,
+    jint bayerPattern,
+    jint referenceIndex,
+    jfloatArray frameShiftsXy,
+    jfloat kBase,
+    jfloat cA,
+    jfloat robustSigma
+) {
+    if (stackedCfaFrames == nullptr || frameCount <= 0) return nullptr;
+    if (!validate_image_buffer(width, height, frameCount, env->GetArrayLength(stackedCfaFrames))) return nullptr;
+    std::vector<float> cfas;
+    if (!copy_jfloat_array(env, stackedCfaFrames, cfas)) return nullptr;
+
+    std::vector<float> shifts;
+    const float* shifts_ptr = nullptr;
+    if (frameShiftsXy != nullptr && env->GetArrayLength(frameShiftsXy) >= frameCount * 2) {
+        if (copy_jfloat_array(env, frameShiftsXy, shifts)) shifts_ptr = shifts.data();
+    }
+    auto rgb = emberfrost::bridge_bayer_kernel_merge(
+        cfas.data(), frameCount, width, height, bayerPattern, referenceIndex,
+        shifts_ptr, kBase, cA, robustSigma
+    );
+    return rgb.empty() ? nullptr : make_float_array(env, rgb);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_guidedFilter(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray guideLuma,
+    jint width,
+    jint height,
+    jfloatArray maskRaw,
+    jint maskW,
+    jint maskH,
+    jint radius,
+    jfloat eps
+) {
+    if (guideLuma == nullptr || maskRaw == nullptr) return nullptr;
+    if (!validate_image_buffer(width, height, 1, env->GetArrayLength(guideLuma)) ||
+        !validate_image_buffer(maskW, maskH, 1, env->GetArrayLength(maskRaw))) return nullptr;
+    std::vector<float> guide, mask;
+    if (!copy_jfloat_array(env, guideLuma, guide) || !copy_jfloat_array(env, maskRaw, mask)) return nullptr;
+    auto refined = emberfrost::bridge_guided_filter(guide.data(), width, height, mask.data(), maskW, maskH, radius, eps);
+    return refined.empty() ? nullptr : make_float_array(env, refined);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_superResolve2x(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray stackedRgbFrames,
+    jint frameCount,
+    jint width,
+    jint height,
+    jfloatArray frameShiftsXy,
+    jint referenceIndex,
+    jintArray outAchievedFlag
+) {
+    if (stackedRgbFrames == nullptr || frameCount <= 0) return nullptr;
+    if (!validate_image_buffer(width, height, 3 * frameCount, env->GetArrayLength(stackedRgbFrames))) return nullptr;
+    std::vector<float> frames;
+    if (!copy_jfloat_array(env, stackedRgbFrames, frames)) return nullptr;
+
+    std::vector<float> shifts;
+    const float* shifts_ptr = nullptr;
+    if (frameShiftsXy != nullptr && env->GetArrayLength(frameShiftsXy) >= frameCount * 2) {
+        if (copy_jfloat_array(env, frameShiftsXy, shifts)) shifts_ptr = shifts.data();
+    }
+
+    auto res = emberfrost::bridge_super_res_2x(
+        frames.data(), frameCount, width, height, shifts_ptr, referenceIndex
+    );
+    if (outAchievedFlag != nullptr && env->GetArrayLength(outAchievedFlag) >= 1) {
+        const jint flag = res.achieved_super_res ? 1 : 0;
+        env->SetIntArrayRegion(outAchievedFlag, 0, 1, &flag);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    return res.rgb_2x.empty() ? nullptr : make_float_array(env, res.rgb_2x);
 }
 
 JNIEXPORT jshortArray JNICALL

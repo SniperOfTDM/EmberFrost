@@ -31,6 +31,7 @@ set(CORE_SOURCES
     src/main/cpp/video/smpte_timecode.cpp
     src/main/cpp/video/isobmff_muxer_patcher.cpp
     src/main/cpp/video/audio_dsp.cpp
+    src/main/cpp/jni/computational_bridge.cpp
 )
 
 add_library(emberfrost_core STATIC ${CORE_SOURCES})
