@@ -920,6 +920,51 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_patchMp4WithTmcdAndM
     return out;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_patchMp4FileStreamingWithTmcdAndMarkers(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring inputPath,
+    jstring outputPath,
+    jint hours,
+    jint minutes,
+    jint seconds,
+    jint frames,
+    jint nominalFps,
+    jboolean dropFrame,
+    jint durationFrames,
+    jstring reelName,
+    jstring metadataJson
+) {
+    if (inputPath == nullptr || outputPath == nullptr) return JNI_FALSE;
+    const char* in_c = env->GetStringUTFChars(inputPath, nullptr);
+    const char* out_c = env->GetStringUTFChars(outputPath, nullptr);
+    if (in_c == nullptr || out_c == nullptr) {
+        if (in_c) env->ReleaseStringUTFChars(inputPath, in_c);
+        if (out_c) env->ReleaseStringUTFChars(outputPath, out_c);
+        return JNI_FALSE;
+    }
+    std::string in_str(in_c);
+    std::string out_str(out_c);
+    env->ReleaseStringUTFChars(inputPath, in_c);
+    env->ReleaseStringUTFChars(outputPath, out_c);
+
+    emberfrost::IsobmffPatchConfig cfg;
+    cfg.start_timecode = emberfrost::SmpteTimecode{hours, minutes, seconds, frames, nominalFps, dropFrame == JNI_TRUE};
+    cfg.duration_frames = static_cast<uint32_t>(std::max<jint>(1, durationFrames));
+    if (reelName != nullptr) {
+        const char* r = env->GetStringUTFChars(reelName, nullptr);
+        if (r != nullptr) { cfg.reel_name = r; env->ReleaseStringUTFChars(reelName, r); }
+    }
+    if (metadataJson != nullptr) {
+        const char* m = env->GetStringUTFChars(metadataJson, nullptr);
+        if (m != nullptr) { cfg.camera_metadata_json = m; env->ReleaseStringUTFChars(metadataJson, m); }
+    }
+
+    auto res = emberfrost::patch_isobmff_file_streaming(in_str, out_str, cfg);
+    return res.success ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jfloatArray JNICALL
 Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_measurePcm16VuPpm(
     JNIEnv* env,

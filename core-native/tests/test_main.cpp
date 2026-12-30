@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -1080,6 +1082,82 @@ void test_jni_super_res_and_fallback() {
     std::cout << "[PASS] test_jni_super_res_and_fallback\n";
 }
 
+// ---------------------------------------------------------------------------
+// Test 28: Stage 3.3 Streaming ISOBMFF tmcd patcher on a synthetic 300 MB file
+// ---------------------------------------------------------------------------
+void test_isobmff_streaming_300mb_file() {
+    const std::string in_path = "emberfrost_test_300mb_in.mp4";
+    const std::string out_path = "emberfrost_test_300mb_out.mp4";
+
+    auto push_u32 = [](std::vector<uint8_t>& v, uint32_t x) {
+        v.push_back(static_cast<uint8_t>((x >> 24) & 0xFF));
+        v.push_back(static_cast<uint8_t>((x >> 16) & 0xFF));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFF));
+        v.push_back(static_cast<uint8_t>(x & 0xFF));
+    };
+    auto push_tag = [](std::vector<uint8_t>& v, const char t[4]) {
+        v.insert(v.end(), t, t + 4);
+    };
+
+    // Build ftyp + 300 MB mdat (stream-written in 1 MB chunks, never allocating 300 MB!) + trailing moov
+    const uint64_t mdat_payload_bytes = 300ull * 1024ull * 1024ull;
+    const uint64_t mdat_box_size = 8ull + mdat_payload_bytes;
+
+    std::vector<uint8_t> ftyp;
+    push_u32(ftyp, 20); push_tag(ftyp, "ftyp"); push_tag(ftyp, "isom"); push_u32(ftyp, 0x200); push_tag(ftyp, "mp42");
+
+    std::vector<uint8_t> mdat_hdr;
+    push_u32(mdat_hdr, static_cast<uint32_t>(mdat_box_size)); push_tag(mdat_hdr, "mdat");
+
+    std::vector<uint8_t> mvhd;
+    push_u32(mvhd, 24); push_tag(mvhd, "mvhd");
+    for (int i = 0; i < 16; ++i) mvhd.push_back(0);
+    std::vector<uint8_t> moov;
+    push_u32(moov, static_cast<uint32_t>(8 + mvhd.size())); push_tag(moov, "moov");
+    moov.insert(moov.end(), mvhd.begin(), mvhd.end());
+
+    {
+        std::ofstream f(in_path, std::ios::binary | std::ios::trunc);
+        check_true("stream_300mb_open_in", f.is_open());
+        f.write(reinterpret_cast<const char*>(ftyp.data()), static_cast<std::streamsize>(ftyp.size()));
+        f.write(reinterpret_cast<const char*>(mdat_hdr.data()), static_cast<std::streamsize>(mdat_hdr.size()));
+        std::vector<uint8_t> chunk(1024 * 1024, 0x2A);
+        for (int mb = 0; mb < 300; ++mb) {
+            f.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+        }
+        f.write(reinterpret_cast<const char*>(moov.data()), static_cast<std::streamsize>(moov.size()));
+        f.flush();
+    }
+
+    IsobmffPatchConfig cfg;
+    cfg.start_timecode = SmpteTimecode{1, 2, 3, 4, 30, false};
+    cfg.duration_frames = 900;
+    cfg.reel_name = "EF300";
+    cfg.camera_metadata_json = "{\"mode\":\"4K30\"}";
+
+    auto res = patch_isobmff_file_streaming(in_path, out_path, cfg);
+    check_true("stream_300mb_success", res.success);
+    check_true("stream_300mb_grew", res.output_bytes_written > mdat_box_size + moov.size());
+
+    // Read ONLY the last 4 KB of the patched 300 MB output to verify tmcd + EFMD tags!
+    {
+        std::ifstream out_f(out_path, std::ios::binary | std::ios::ate);
+        check_true("stream_300mb_open_out", out_f.is_open());
+        const std::streamoff sz = out_f.tellg();
+        const std::streamoff tail_len = std::min<std::streamoff>(sz, 4096);
+        out_f.seekg(sz - tail_len, std::ios::beg);
+        std::string tail(static_cast<size_t>(tail_len), '\0');
+        out_f.read(tail.data(), tail_len);
+        check_true("stream_300mb_has_tmcd", tail.find("tmcd") != std::string::npos);
+        check_true("stream_300mb_has_efmd", tail.find("EFMD") != std::string::npos);
+        check_true("stream_300mb_has_reel", tail.find("EF300") != std::string::npos);
+    }
+
+    std::remove(in_path.c_str());
+    std::remove(out_path.c_str());
+    std::cout << "[PASS] test_isobmff_streaming_300mb_file (" << (res.output_bytes_written / (1024 * 1024)) << " MiB streamed)\n";
+}
+
 } // namespace
 
 int main() {
@@ -1110,6 +1188,7 @@ int main() {
     test_jni_bayer_kernel_merge();
     test_jni_guided_filter();
     test_jni_super_res_and_fallback();
+    test_isobmff_streaming_300mb_file();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";

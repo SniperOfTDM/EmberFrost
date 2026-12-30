@@ -1,7 +1,10 @@
 #include "video/isobmff_muxer_patcher.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <limits>
 
 namespace emberfrost {
 
@@ -118,7 +121,7 @@ uint32_t shift_chunk_offsets_in_container(uint8_t* data, size_t size, uint64_t d
 std::vector<uint8_t> build_tmcd_trak_box(
     uint32_t track_id,
     const IsobmffPatchConfig& cfg,
-    uint32_t tmcd_sample_file_offset
+    uint64_t tmcd_sample_file_offset
 ) {
     const uint32_t fps = static_cast<uint32_t>(std::max(1, cfg.start_timecode.nominal_fps));
     const uint32_t duration = std::max<uint32_t>(1u, cfg.duration_frames);
@@ -225,10 +228,19 @@ std::vector<uint8_t> build_tmcd_trak_box(
     push_be32(stsz_body, 1);
     auto stsz = make_full_box("stsz", 0, 0, stsz_body);
 
-    std::vector<uint8_t> stco_body;
-    push_be32(stco_body, 1);
-    push_be32(stco_body, tmcd_sample_file_offset);
-    auto stco = make_full_box("stco", 0, 0, stco_body);
+    std::vector<uint8_t> stco;
+    if (tmcd_sample_file_offset > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
+        std::vector<uint8_t> co64_body;
+        push_be32(co64_body, 1);
+        push_be32(co64_body, static_cast<uint32_t>((tmcd_sample_file_offset >> 32) & 0xFFFFFFFFu));
+        push_be32(co64_body, static_cast<uint32_t>(tmcd_sample_file_offset & 0xFFFFFFFFu));
+        stco = make_full_box("co64", 0, 0, co64_body);
+    } else {
+        std::vector<uint8_t> stco_body;
+        push_be32(stco_body, 1);
+        push_be32(stco_body, static_cast<uint32_t>(tmcd_sample_file_offset));
+        stco = make_full_box("stco", 0, 0, stco_body);
+    }
 
     std::vector<uint8_t> stbl_payload;
     for (const auto* b : {&stsd, &stts, &stsc, &stsz, &stco}) {
@@ -349,6 +361,130 @@ IsobmffPatchResult patch_isobmff_with_tmcd_and_markers(
     result.patched_mp4.insert(result.patched_mp4.end(), new_moov.begin(), new_moov.end());
     result.patched_mp4.insert(result.patched_mp4.end(), mp4_bytes + moov_pos + moov_size, mp4_bytes + mp4_size);
     result.patched_mp4.insert(result.patched_mp4.end(), tc_mdat.begin(), tc_mdat.end());
+    result.success = true;
+    return result;
+}
+
+IsobmffStreamPatchResult patch_isobmff_file_streaming(
+    const std::string& input_path,
+    const std::string& output_path,
+    const IsobmffPatchConfig& config
+) {
+    IsobmffStreamPatchResult result;
+    std::ifstream in(input_path, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) return result;
+
+    const std::streamoff end_pos = in.tellg();
+    if (end_pos < 16) return result;
+    const uint64_t file_size = static_cast<uint64_t>(end_pos);
+
+    // Pass 1: Scan top-level ISOBMFF box headers with seekg (zero payload buffering)
+    uint64_t moov_pos = 0, moov_size = 0;
+    uint64_t mdat_pos = 0;
+    bool found_moov = false, found_mdat = false;
+    uint64_t pos = 0;
+    uint8_t hdr16[16];
+
+    while (pos + 8 <= file_size) {
+        in.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+        if (!in.read(reinterpret_cast<char*>(hdr16), 8)) break;
+        uint64_t bsize = read_be32(hdr16);
+        if (bsize == 1 && pos + 16 <= file_size) {
+            if (!in.read(reinterpret_cast<char*>(hdr16 + 8), 8)) break;
+            bsize = read_be64(hdr16 + 8);
+        } else if (bsize == 0) {
+            bsize = file_size - pos;
+        }
+        if (bsize < 8 || pos + bsize > file_size) break;
+
+        if (std::memcmp(hdr16 + 4, "moov", 4) == 0) {
+            moov_pos = pos;
+            moov_size = bsize;
+            found_moov = true;
+        } else if (std::memcmp(hdr16 + 4, "mdat", 4) == 0 && !found_mdat) {
+            mdat_pos = pos;
+            found_mdat = true;
+        }
+        pos += bsize;
+    }
+
+    // Safety cap on moov metadata box itself (64 MB); mdat can be arbitrarily large (multi-GB)
+    constexpr uint64_t kMaxMoovBytes = 64ull * 1024ull * 1024ull;
+    if (!found_moov || moov_size < 8 || moov_size > kMaxMoovBytes) {
+        return result;
+    }
+
+    const bool moov_before_mdat = found_mdat && (moov_pos < mdat_pos);
+    result.moov_preceded_mdat = moov_before_mdat;
+
+    // Load ONLY the small moov box into RAM
+    std::vector<uint8_t> new_moov(static_cast<size_t>(moov_size));
+    in.seekg(static_cast<std::streamoff>(moov_pos), std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(new_moov.data()), static_cast<std::streamsize>(moov_size))) {
+        return result;
+    }
+
+    const uint32_t start_frame = static_cast<uint32_t>(std::max<int64_t>(0, smpte_to_frame_number(config.start_timecode)));
+    std::vector<uint8_t> tc_sample_payload;
+    push_be32(tc_sample_payload, start_frame);
+    auto tc_mdat = make_box("mdat", tc_sample_payload);
+
+    auto udta_box = build_udta_metadata_box(config);
+    // Probe with estimated offset (accounts for stco vs co64 4-byte delta if > 4GB)
+    const uint64_t est_offset = file_size + 1024ull;
+    auto probe_trak = build_tmcd_trak_box(99, config, est_offset);
+    const uint64_t moov_growth = static_cast<uint64_t>(probe_trak.size() + udta_box.size());
+    const uint64_t final_tc_sample_offset = file_size + moov_growth + 8ull;
+    auto tmcd_trak = build_tmcd_trak_box(99, config, final_tc_sample_offset);
+    // Re-adjust once if boundary crossed 4 GiB between estimate and final
+    if (tmcd_trak.size() != probe_trak.size()) {
+        const uint64_t exact_growth = static_cast<uint64_t>(tmcd_trak.size() + udta_box.size());
+        tmcd_trak = build_tmcd_trak_box(99, config, file_size + exact_growth + 8ull);
+    }
+
+    const uint64_t actual_growth = static_cast<uint64_t>(tmcd_trak.size() + udta_box.size());
+    if (moov_before_mdat) {
+        result.patched_chunk_offset_boxes = shift_chunk_offsets_in_container(
+            new_moov.data(), new_moov.size(), actual_growth
+        );
+    }
+    new_moov.insert(new_moov.end(), tmcd_trak.begin(), tmcd_trak.end());
+    new_moov.insert(new_moov.end(), udta_box.begin(), udta_box.end());
+    write_be32(new_moov.data(), static_cast<uint32_t>(new_moov.size()));
+
+    // Pass 2: Stream-copy [0, moov_pos), write new_moov, stream-copy [moov_pos+moov_size, file_size), append tc_mdat
+    std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return result;
+
+    constexpr size_t kChunkBytes = 256 * 1024; // Fixed 256 KB buffer -> bounded RAM regardless of file size
+    std::vector<uint8_t> copy_buf(kChunkBytes);
+
+    auto stream_copy_range = [&](uint64_t start_off, uint64_t length) -> bool {
+        if (length == 0) return true;
+        in.seekg(static_cast<std::streamoff>(start_off), std::ios::beg);
+        uint64_t remaining = length;
+        while (remaining > 0) {
+            const size_t to_read = static_cast<size_t>(std::min<uint64_t>(remaining, copy_buf.size()));
+            if (!in.read(reinterpret_cast<char*>(copy_buf.data()), static_cast<std::streamsize>(to_read))) {
+                return false;
+            }
+            if (!out.write(reinterpret_cast<const char*>(copy_buf.data()), static_cast<std::streamsize>(to_read))) {
+                return false;
+            }
+            remaining -= to_read;
+        }
+        return true;
+    };
+
+    if (!stream_copy_range(0, moov_pos)) return result;
+    if (!out.write(reinterpret_cast<const char*>(new_moov.data()), static_cast<std::streamsize>(new_moov.size()))) return result;
+    const uint64_t after_moov = moov_pos + moov_size;
+    if (!stream_copy_range(after_moov, file_size - after_moov)) return result;
+    if (!out.write(reinterpret_cast<const char*>(tc_mdat.data()), static_cast<std::streamsize>(tc_mdat.size()))) return result;
+    out.flush();
+    if (!out.good()) return result;
+
+    result.output_bytes_written = file_size + actual_growth + static_cast<uint64_t>(tc_mdat.size());
     result.success = true;
     return result;
 }

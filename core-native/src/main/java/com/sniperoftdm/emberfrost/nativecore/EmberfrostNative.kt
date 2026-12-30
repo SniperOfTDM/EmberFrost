@@ -287,6 +287,24 @@ object EmberfrostNative {
     ): ByteArray?
 
     /**
+     * Streaming file-to-file ISOBMFF `tmcd` + marker patcher for arbitrarily large (>256 MB) MP4 files.
+     * Uses bounded 256 KB stream-copy buffers and never loads `mdat` into RAM.
+     */
+    external fun patchMp4FileStreamingWithTmcdAndMarkers(
+        inputPath: String,
+        outputPath: String,
+        hours: Int,
+        minutes: Int,
+        seconds: Int,
+        frames: Int,
+        nominalFps: Int,
+        dropFrame: Boolean,
+        durationFrames: Int,
+        reelName: String,
+        metadataJson: String
+    ): Boolean
+
+    /**
      * IEC 60268-10 Stereo VU + PPM ballistic meter on PCM16 audio.
      * Returns float[8]: [vuL, vuR, ppmL, ppmR, holdL, holdR, clipL(0/1), clipR(0/1)] in dBFS.
      */
