@@ -15,6 +15,8 @@ import com.sniperoftdm.emberfrost.storage.export.HybridPhotoExporter
 import com.sniperoftdm.emberfrost.storage.integrity.AndroidKeystoreIntegrityKeyProvider
 import com.sniperoftdm.emberfrost.storage.integrity.CaptureIntegrityProofService
 import com.sniperoftdm.emberfrost.storage.integrity.CaptureMetadataForProof
+import com.sniperoftdm.emberfrost.storage.packet.AtomicFileWriter
+import com.sniperoftdm.emberfrost.storage.packet.ScenePacketPaths
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
 import com.sniperoftdm.emberfrost.storage.packet.SceneTelemetryRecord
 import java.io.ByteArrayOutputStream
@@ -129,6 +131,11 @@ object BurstCapturePersistenceManager {
         val dng = artifact.dngBytes
         val hasJpeg = jpeg != null && jpeg.size >= 4
         val hasDng = dng != null && dng.isNotEmpty()
+
+        // Preserve untouched source_original.jpg so Vault & Darkroom Before/After always compare against original
+        if (hasJpeg && jpeg != null) {
+            runCatching { AtomicFileWriter.writeBytesAtomic(ScenePacketPaths.sourceOriginalJpgFile(packetDir), jpeg) }
+        }
 
         val effectiveFormat = when {
             preferredFormat == ExportFormat.HYBRID_DNG_AND_JPEG && hasJpeg && hasDng -> ExportFormat.HYBRID_DNG_AND_JPEG
