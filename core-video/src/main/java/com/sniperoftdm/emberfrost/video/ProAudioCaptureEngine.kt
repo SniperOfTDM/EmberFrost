@@ -319,7 +319,8 @@ class ProAudioCaptureEngine(
 
                 val ptsUs = clockAligner.computeCorrectedPtsUs(totalFrames, recordingStartMonotonicNs)
                 totalFrames += readFrames
-                onPcmBlockCaptured?.invoke(pcmBuf.copyOf(readSamples), readFrames, ptsUs)
+                // Zero-allocation audio callback: pass reused pcmBuf directly (consumer copies synchronously)
+                onPcmBlockCaptured?.invoke(pcmBuf, readFrames, ptsUs)
             }
         }, "EmberfrostAudioCapture").also { it.start() }
 

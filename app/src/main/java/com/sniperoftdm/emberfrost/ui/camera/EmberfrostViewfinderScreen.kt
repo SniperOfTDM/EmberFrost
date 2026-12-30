@@ -421,11 +421,18 @@ fun EmberfrostViewfinderScreen(
             val markers = pauseResumeController.getMarkers()
             val activeMs = pauseResumeController.stop()
             val markersJson = pauseResumeController.exportMarkersMetadataJson()
+            proAudioEngine.onPcmBlockCaptured = null
             proAudioEngine.stop()
             videoTransportState = VideoRecordTransportState.STOPPED
+            val clipId = "vid_${System.currentTimeMillis()}"
             scope.launch {
                 val clipRes = withContext(Dispatchers.IO) {
-                    videoRecorder.stopAndPatchTimecode(metadataJson = markersJson)
+                    videoRecorder.stopAndPatchTimecode(
+                        metadataJson = markersJson,
+                        onPostRecordProxyReady = { proxyReadyFile ->
+                            videoVaultStore.updateProxyPath(clipId, proxyReadyFile.absolutePath)
+                        }
+                    )
                 }
                 videoTransportState = VideoRecordTransportState.IDLE
                 videoMarkerCount = 0
@@ -435,7 +442,7 @@ fun EmberfrostViewfinderScreen(
                     withContext(Dispatchers.IO) {
                         videoVaultStore.registerClip(
                             VideoClipSidecarRecord(
-                                clipId = "vid_${System.currentTimeMillis()}",
+                                clipId = clipId,
                                 displayName = clipRes.masterFile.name,
                                 filePath = clipRes.masterFile.absolutePath,
                                 proxyFilePath = clipRes.proxyFile?.absolutePath,
@@ -455,7 +462,10 @@ fun EmberfrostViewfinderScreen(
                             )
                         )
                     }
-                    savedToastMessage = "Saved ${clipRes.codec.label} ${clipRes.width}x${clipRes.height} ${clipRes.fps}fps${if (clipRes.tmcdPatched) " + TC" else ""}"
+                    val audioTag = if (clipRes.audioTrackIncluded) " + AAC" else ""
+                    val tcTag = if (clipRes.tmcdPatched) " + TC" else ""
+                    val proxyTag = if (clipRes.proxyDeferredToPostRecord) " (1080p proxy queued)" else ""
+                    savedToastMessage = "Saved ${clipRes.codec.label} ${clipRes.width}x${clipRes.height} ${clipRes.fps}fps$audioTag$tcTag$proxyTag"
                 } else {
                     savedToastMessage = "Video recording stopped"
                 }
@@ -477,6 +487,7 @@ fun EmberfrostViewfinderScreen(
             videoVfrWarning = false
             uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.NONE, studioDrawerOpen = false)
 
+            val canCaptureAudio = !audioConfig.muted && proAudioEngine.hasRequiredPermissions(audioConfig.inputRoute)
             videoRecorder.startRecording(
                 masterOutputFile = masterFile,
                 proxyOutputFile = proxyFile,
@@ -484,13 +495,22 @@ fun EmberfrostViewfinderScreen(
                 probedCodecs = probedVideoCodecs,
                 requiresHighSpeedSession = effectiveVideoCapabilities.requiresHighSpeedSession(safeCfg.resolution, safeCfg.fps),
                 enableMtkVendorHfps = probeVendorCapabilities && enableVendorHighFps && safeCfg.codec == VideoCodecOption.HEVC,
+                enableAudio = canCaptureAudio,
+                audioSampleRateHz = audioConfig.sampleRate.hz,
+                audioChannels = audioConfig.channelMode.channelCount,
+                pauseResumeController = pauseResumeController,
                 onStarted = {
                     val startNs = System.nanoTime()
                     pauseResumeController.start(startNs)
+                    videoRecorder.setRecordingAnchorNs(startNs)
+                    proAudioEngine.onPcmBlockCaptured = { pcm, frames, ptsUs ->
+                        videoRecorder.feedAudioPcm16(pcm, frames, ptsUs)
+                    }
                     proAudioEngine.start(audioConfig, startNs)
                     videoTransportState = VideoRecordTransportState.RECORDING
                 },
                 onError = { err ->
+                    proAudioEngine.onPcmBlockCaptured = null
                     proAudioEngine.stop()
                     videoTransportState = VideoRecordTransportState.IDLE
                     savedToastMessage = err
@@ -688,10 +708,17 @@ fun EmberfrostViewfinderScreen(
                     showStorageCountdownToggle = uiState.showStorageCountdownToggle,
                     hudHidden = uiState.studioHudHidden,
                     onPauseResume = {
+                        val nowNs = System.nanoTime()
                         if (videoTransportState == VideoRecordTransportState.RECORDING) {
-                            if (pauseResumeController.pause()) videoTransportState = VideoRecordTransportState.PAUSED
+                            if (pauseResumeController.pause(nowNs)) {
+                                videoRecorder.pause(nowNs)
+                                videoTransportState = VideoRecordTransportState.PAUSED
+                            }
                         } else if (videoTransportState == VideoRecordTransportState.PAUSED) {
-                            if (pauseResumeController.resume()) videoTransportState = VideoRecordTransportState.RECORDING
+                            if (pauseResumeController.resume(nowNs)) {
+                                videoRecorder.resume(nowNs)
+                                videoTransportState = VideoRecordTransportState.RECORDING
+                            }
                         }
                     },
                     onAddMarker = {

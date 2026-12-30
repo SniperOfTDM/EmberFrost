@@ -1,0 +1,79 @@
+package com.sniperoftdm.emberfrost.video
+
+import com.sniperoftdm.emberfrost.storage.vault.VideoClipSidecarRecord
+import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class Stage3VideoAudioPauseProxyTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun monotonicPtsClamper_enforcesStrictIncreaseAcrossPauseResume() {
+        val clamper = MonotonicPtsClamper(minStepUs = 33_333L)
+        assertEquals(0L, clamper.clamp(0L))
+        assertEquals(33_333L, clamper.clamp(33_333L))
+        // Simulate duplicate or backward PTS after resume -> clamped forward by minStepUs
+        assertEquals(66_666L, clamper.clamp(33_333L))
+        assertEquals(99_999L, clamper.clamp(20_000L))
+        assertEquals(150_000L, clamper.clamp(150_000L))
+    }
+
+    @Test
+    fun avAnchorAlignment_keepsAudioAndVideoStartOffsetUnder50Ms() {
+        val startNs = 50_000_000_000L
+        val aligner = AudioSyncClockAligner(48_000)
+        val pauseCtrl = VideoPauseResumeController(fps = 30, dropFrame = false)
+        pauseCtrl.start(startNs)
+
+        // First audio block arrives 12ms after anchor
+        val audioPtsUs = aligner.computeCorrectedPtsUs(0L, startNs)
+        val adjustedAudioUs = pauseCtrl.adjustPtsUs((startNs / 1000L) + audioPtsUs)
+        val adjustedVideoUs = pauseCtrl.adjustPtsUs((startNs / 1000L) + 12_000L)
+        assertTrue(kotlin.math.abs(adjustedVideoUs - adjustedAudioUs) < 50_000L)
+
+        // Pause for 3 seconds -> resume -> duration equals sum of active segments only
+        assertTrue(pauseCtrl.pause(startNs + 2_000_000_000L))
+        assertTrue(pauseCtrl.shouldDropIncomingFrame())
+        assertTrue(pauseCtrl.resume(startNs + 5_000_000_000L))
+        assertFalse(pauseCtrl.shouldDropIncomingFrame())
+        val activeMs = pauseCtrl.activeDurationMs(startNs + 7_000_000_000L)
+        assertEquals(4_000L, activeMs)
+    }
+
+    @Test
+    fun containerHonesty_hidesUnsupportedMovAndFragmentedMp4FromPicker() {
+        val supported = VideoContainerFormat.supportedEntries()
+        assertEquals(listOf(VideoContainerFormat.MP4), supported)
+        assertFalse(VideoContainerFormat.MOV.isNativelySupportedByMediaMuxer)
+        assertFalse(VideoContainerFormat.FRAGMENTED_MP4.isNativelySupportedByMediaMuxer)
+    }
+
+    @Test
+    fun videoVault_updatesProxyPathAfterPostRecordTranscode() {
+        val store = VideoClipVaultStore(tempFolder.newFolder("video_vault"))
+        store.registerClip(
+            VideoClipSidecarRecord(
+                clipId = "vid_101",
+                displayName = "EF_VID_101.mp4",
+                filePath = "/tmp/EF_VID_101.mp4",
+                proxyFilePath = null,
+                codecLabel = "HEVC",
+                widthPx = 3840,
+                heightPx = 2160,
+                fps = 30,
+                bitrateBps = 60_000_000
+            )
+        )
+        assertTrue(store.updateProxyPath("vid_101", "/tmp/EF_VID_101_proxy.mp4"))
+        val updated = store.getClip("vid_101")
+        assertEquals("/tmp/EF_VID_101_proxy.mp4", updated?.proxyPath)
+        assertEquals("/tmp/EF_VID_101_proxy.mp4", updated?.proxyFilePath)
+    }
+}

@@ -38,6 +38,7 @@ data class VideoClipSidecarRecord(
     val createdEpochMs: Long = System.currentTimeMillis()
 ) {
     val bitrateMbps: Float get() = bitrateBps / 1_000_000f
+    val proxyPath: String? get() = proxyFilePath
     val resolutionBadge: String get() = when {
         widthPx >= 7680 -> "8K"
         widthPx >= 3840 -> "4K"
@@ -85,6 +86,20 @@ class VideoClipVaultStore(
         val current = loadIndex().clips.filterNot { it.clipId == record.clipId }.toMutableList()
         current.add(0, record)
         saveIndex(VideoClipVaultIndex(clips = current))
+    }
+
+    @Synchronized
+    fun updateProxyPath(clipId: String, proxyPath: String): Boolean {
+        val all = loadIndex().clips
+        var found = false
+        val updated = all.map { clip ->
+            if (clip.clipId == clipId) {
+                found = true
+                clip.copy(proxyFilePath = proxyPath)
+            } else clip
+        }
+        if (found) saveIndex(VideoClipVaultIndex(clips = updated))
+        return found
     }
 
     @Synchronized

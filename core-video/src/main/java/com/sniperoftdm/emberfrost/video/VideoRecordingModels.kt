@@ -14,10 +14,19 @@ enum class VideoCodecOption(val mimeType: String, val label: String) {
 }
 
 @Serializable
-enum class VideoContainerFormat(val extension: String, val label: String) {
-    MP4("mp4", "MP4"),
-    MOV("mov", "MOV"),
-    FRAGMENTED_MP4("mp4", "fMP4 (Crash-Safe)")
+enum class VideoContainerFormat(
+    val extension: String,
+    val label: String,
+    val isNativelySupportedByMediaMuxer: Boolean = false
+) {
+    MP4("mp4", "MP4", true),
+    MOV("mov", "MOV (Unavailable on MediaMuxer)", false),
+    FRAGMENTED_MP4("mp4", "fMP4 (Unavailable on MediaMuxer)", false);
+
+    companion object {
+        /** Honest container list supported natively by Android MediaMuxer (no silent MP4-as-MOV stubs). */
+        fun supportedEntries(): List<VideoContainerFormat> = entries.filter { it.isNativelySupportedByMediaMuxer }
+    }
 }
 
 @Serializable
@@ -231,5 +240,35 @@ class CfrTimestampRegulator(targetFps: Int) {
         lastRawUs = -1L
         jitterExceedCount = 0
         isVfrDetected = false
+    }
+}
+
+/**
+ * Guarantees strictly monotonic presentation timestamps (PTS) across pause/resume boundaries
+ * for both video and audio MediaMuxer tracks.
+ */
+class MonotonicPtsClamper(
+    private val minStepUs: Long = 1_000L
+) {
+    private var lastPtsUs: Long = -1L
+
+    @Synchronized
+    fun clamp(candidatePtsUs: Long): Long {
+        val safeCandidate = candidatePtsUs.coerceAtLeast(0L)
+        val clamped = if (lastPtsUs >= 0L && safeCandidate <= lastPtsUs) {
+            lastPtsUs + minStepUs
+        } else {
+            safeCandidate
+        }
+        lastPtsUs = clamped
+        return clamped
+    }
+
+    @Synchronized
+    fun lastWrittenPtsUs(): Long = lastPtsUs
+
+    @Synchronized
+    fun reset() {
+        lastPtsUs = -1L
     }
 }

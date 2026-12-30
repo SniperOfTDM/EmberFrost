@@ -427,7 +427,7 @@ fun CinemaVideoSettingsDrawer(
             BitratePreset.entries.forEach { bp ->
                 VideoSettingChip(bp.label, config.bitratePreset == bp) { onUpdateConfig(config.copy(bitratePreset = bp)) }
             }
-            VideoContainerFormat.entries.forEach { ct ->
+            VideoContainerFormat.supportedEntries().forEach { ct ->
                 VideoSettingChip(ct.label, config.container == ct) { onUpdateConfig(config.copy(container = ct)) }
             }
             VideoSettingChip("1080p Proxy", config.enableProxy1080p) {

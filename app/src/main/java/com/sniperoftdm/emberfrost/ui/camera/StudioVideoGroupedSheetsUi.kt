@@ -174,7 +174,7 @@ fun StudioVideoFormatSheet(
                     onUpdateConfig(config.copy(bitratePreset = bp))
                 }
             }
-            VideoContainerFormat.entries.forEach { ct ->
+            VideoContainerFormat.supportedEntries().forEach { ct ->
                 SheetSelectableChip(ct.label, config.container == ct) {
                     onUpdateConfig(config.copy(container = ct))
                 }
@@ -183,6 +183,12 @@ fun StudioVideoFormatSheet(
                 onUpdateConfig(config.copy(enableProxy1080p = !config.enableProxy1080p))
             }
         }
+        Text(
+            text = "Container: MP4 only (MOV & fMP4 hidden — Android MediaMuxer outputs standard MP4)",
+            color = EmberfrostColors.TextMuted,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace
+        )
 
         SheetSectionTitle("Exposure Priority & Video AF")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
