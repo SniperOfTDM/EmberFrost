@@ -1,10 +1,12 @@
 package com.sniperoftdm.emberfrost.video
 
 import android.media.MediaCodecInfo
+import com.sniperoftdm.emberfrost.camera.SensorVideoStreamCapability
 import com.sniperoftdm.emberfrost.camera.VideoCamera2SessionHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,5 +76,102 @@ class VideoCoreUnitTest {
             reg.nextCfrPtsUs(raw)
         }
         assertTrue(reg.isVfrDetected)
+    }
+
+    @Test
+    fun capabilityIntersection_clampsCodec8k120ToSensor4k60() {
+        val sensorStreams = listOf(
+            SensorVideoStreamCapability(1280, 720, 60),
+            SensorVideoStreamCapability(1920, 1080, 60),
+            SensorVideoStreamCapability(3840, 2160, 60)
+        )
+        val codecCaps = mapOf(
+            VideoResolutionPreset.HD_720P to 120,
+            VideoResolutionPreset.FHD_1080P to 120,
+            VideoResolutionPreset.UHD_4K to 120,
+            VideoResolutionPreset.UHD_8K to 120
+        )
+
+        val effective = VideoCapabilitiesProber.intersectCapabilities(
+            codec = VideoCodecOption.HEVC,
+            sensorStreams = sensorStreams,
+            codecMaxFpsByPreset = codecCaps
+        )
+
+        assertEquals("4K60", effective.auditReport.sensorMax.label)
+        assertEquals("8K120", effective.auditReport.codecMax.label)
+        assertEquals("4K60", effective.auditReport.effectiveMax.label)
+        assertTrue(effective.auditReport.isClamped)
+        assertNotNull(effective.auditReport.reasonIfClamped)
+        assertFalse(VideoResolutionPreset.UHD_8K in effective.supportedResolutions)
+        assertEquals(listOf(24, 30, 60), effective.supportedFpsFor(VideoResolutionPreset.UHD_4K))
+
+        val staleConfig = VideoRecordingConfig(
+            codec = VideoCodecOption.HEVC,
+            resolution = VideoResolutionPreset.UHD_8K,
+            fps = 120
+        )
+        val clamped = VideoCapabilitiesProber.clampConfig(staleConfig, effective)
+        assertTrue(clamped.wasClamped)
+        assertEquals(VideoResolutionPreset.UHD_4K, clamped.config.resolution)
+        assertEquals(60, clamped.config.fps)
+        assertEquals("Your phone supports up to 4K60 — using 4K60.", clamped.friendlyNotice)
+    }
+
+    @Test
+    fun capabilityIntersection_clampsSensor1080p60AgainstCodec4k60() {
+        val sensorStreams = listOf(
+            SensorVideoStreamCapability(1280, 720, 60),
+            SensorVideoStreamCapability(1920, 1080, 60)
+        )
+        val codecCaps = mapOf(
+            VideoResolutionPreset.HD_720P to 60,
+            VideoResolutionPreset.FHD_1080P to 60,
+            VideoResolutionPreset.UHD_4K to 60
+        )
+
+        val effective = VideoCapabilitiesProber.intersectCapabilities(
+            codec = VideoCodecOption.H264,
+            sensorStreams = sensorStreams,
+            codecMaxFpsByPreset = codecCaps
+        )
+
+        assertEquals("1080p60", effective.auditReport.sensorMax.label)
+        assertEquals("4K60", effective.auditReport.codecMax.label)
+        assertEquals("1080p60", effective.auditReport.effectiveMax.label)
+        assertTrue(effective.auditReport.isClamped)
+        assertFalse(VideoResolutionPreset.UHD_4K in effective.supportedResolutions)
+        assertFalse(VideoResolutionPreset.UHD_8K in effective.supportedResolutions)
+
+        val clamped = VideoCapabilitiesProber.clampConfig(
+            VideoRecordingConfig(resolution = VideoResolutionPreset.UHD_4K, fps = 60),
+            effective
+        )
+        assertTrue(clamped.wasClamped)
+        assertEquals(VideoResolutionPreset.FHD_1080P, clamped.config.resolution)
+        assertEquals(60, clamped.config.fps)
+        assertEquals("Your phone supports up to 1080p60 — using 1080p60.", clamped.friendlyNotice)
+    }
+
+    @Test
+    fun capabilityIntersection_unclampedWhenSensorMatchesCodec() {
+        val sensorStreams = listOf(
+            SensorVideoStreamCapability(1920, 1080, 60),
+            SensorVideoStreamCapability(3840, 2160, 60)
+        )
+        val codecCaps = mapOf(
+            VideoResolutionPreset.FHD_1080P to 60,
+            VideoResolutionPreset.UHD_4K to 60
+        )
+
+        val effective = VideoCapabilitiesProber.intersectCapabilities(
+            codec = VideoCodecOption.HEVC,
+            sensorStreams = sensorStreams,
+            codecMaxFpsByPreset = codecCaps
+        )
+
+        assertEquals("4K60", effective.auditReport.effectiveMax.label)
+        assertFalse(effective.auditReport.isClamped)
+        assertNull(effective.auditReport.reasonIfClamped)
     }
 }

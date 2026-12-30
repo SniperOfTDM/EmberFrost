@@ -62,13 +62,70 @@ data class ProbedVideoCodecInfo(
     val preferredSdrProfileLevel: CodecProfileLevelPair?,
     val preferredHdr10ProfileLevel: CodecProfileLevelPair?,
     val maxSupportedInstances: Int,
-    val supports10BitHdr: Boolean
+    val supports10BitHdr: Boolean,
+    val maxWidth: Int = 3840,
+    val maxHeight: Int = 2160,
+    val maxFpsAtMaxRes: Int = 60,
+    val maxFpsByPreset: Map<VideoResolutionPreset, Int> = mapOf(
+        VideoResolutionPreset.HD_720P to 60,
+        VideoResolutionPreset.FHD_1080P to 60,
+        VideoResolutionPreset.UHD_4K to 60
+    )
 ) {
     val proxyStrategy: ProxyExecutionStrategy
         get() = if (maxSupportedInstances >= 2) {
             ProxyExecutionStrategy.SIMULTANEOUS_DUAL_ENCODER
         } else ProxyExecutionStrategy.POST_CAPTURE_TRANSCODE
 }
+
+data class VideoModeCapability(
+    val width: Int,
+    val height: Int,
+    val maxFps: Int
+) {
+    val pixelCount: Long get() = width.toLong() * height.toLong()
+
+    val resolutionPreset: VideoResolutionPreset?
+        get() = VideoResolutionPreset.entries.lastOrNull { width >= it.width && height >= it.height }
+
+    val label: String
+        get() {
+            val resLabel = resolutionPreset?.label ?: "${width}x${height}"
+            return "${resLabel}${maxFps}"
+        }
+}
+
+data class CapabilityAuditReport(
+    val codec: VideoCodecOption,
+    val sensorMax: VideoModeCapability,
+    val codecMax: VideoModeCapability,
+    val effectiveMax: VideoModeCapability,
+    val reasonIfClamped: String?
+) {
+    val isClamped: Boolean get() = reasonIfClamped != null
+}
+
+data class EffectiveVideoCapabilities(
+    val codec: VideoCodecOption,
+    val supportedResolutions: List<VideoResolutionPreset>,
+    val supportedFpsByResolution: Map<VideoResolutionPreset, List<Int>>,
+    val auditReport: CapabilityAuditReport
+) {
+    fun supports(resolution: VideoResolutionPreset, fps: Int): Boolean =
+        supportedFpsByResolution[resolution]?.contains(fps) == true
+
+    fun supportedFpsFor(resolution: VideoResolutionPreset): List<Int> =
+        supportedFpsByResolution[resolution].orEmpty()
+
+    fun maxFpsFor(resolution: VideoResolutionPreset): Int =
+        supportedFpsByResolution[resolution]?.maxOrNull() ?: 30
+}
+
+data class ClampedVideoConfigResult(
+    val config: VideoRecordingConfig,
+    val wasClamped: Boolean,
+    val friendlyNotice: String?
+)
 
 data class VideoRecordingConfig(
     val codec: VideoCodecOption = VideoCodecOption.HEVC,
