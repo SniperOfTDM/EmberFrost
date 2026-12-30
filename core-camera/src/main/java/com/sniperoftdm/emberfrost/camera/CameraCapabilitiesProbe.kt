@@ -5,8 +5,21 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.media.MediaRecorder
 import android.os.Build
 import android.util.Size
+import kotlin.math.roundToInt
+
+/**
+ * Real sensor-side video output capability queried from
+ * CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP for MediaRecorder.
+ */
+data class SensorVideoStreamCapability(
+    val width: Int,
+    val height: Int,
+    val maxFps: Int,
+    val minFrameDurationNs: Long = if (maxFps > 0) 1_000_000_000L / maxFps else 33_333_333L
+)
 
 data class CameraCapabilityReport(
     val cameraId: String,
@@ -40,7 +53,8 @@ data class CameraCapabilityReport(
     val availableVideoStabilizationModes: IntArray = IntArray(0),
     val exposureTimeRangeNs: Pair<Long, Long> = 100_000L to 30_000_000_000L,
     val maxFrameDurationNs: Long = 30_000_000_000L,
-    val colorCorrectionTransform3x3: FloatArray? = null
+    val colorCorrectionTransform3x3: FloatArray? = null,
+    val videoOutputCapabilities: List<SensorVideoStreamCapability> = emptyList()
 ) {
     /**
      * Hardware-probed maximum single long-exposure duration capped at 60 s.
@@ -132,6 +146,21 @@ object CameraCapabilitiesProbe {
         val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.map { it.lower to it.upper }
             .orEmpty()
+        val maxAeFps = fpsRanges.maxOfOrNull { it.second } ?: 30
+        val videoOutputCaps = map?.getOutputSizes(MediaRecorder::class.java)
+            ?.map { sz ->
+                val minDurNs = runCatching {
+                    map.getOutputMinFrameDuration(MediaRecorder::class.java, sz)
+                }.getOrDefault(0L)
+                val maxFps = computeMaxFpsFromMinDurationNs(minDurNs, maxAeFps)
+                SensorVideoStreamCapability(
+                    width = sz.width,
+                    height = sz.height,
+                    maxFps = maxFps,
+                    minFrameDurationNs = minDurNs
+                )
+            }
+            .orEmpty()
         val aeModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES) ?: IntArray(0)
         val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
         val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
@@ -184,8 +213,20 @@ object CameraCapabilitiesProbe {
             availableVideoStabilizationModes = stabModes,
             exposureTimeRangeNs = expRangePair,
             maxFrameDurationNs = maxFrameDur,
-            colorCorrectionTransform3x3 = ccmMatrix
+            colorCorrectionTransform3x3 = ccmMatrix,
+            videoOutputCapabilities = videoOutputCaps
         )
+    }
+
+    /**
+     * Converts SCALER_STREAM_CONFIGURATION_MAP minFrameDuration (ns) into an honest sensor FPS cap,
+     * intersected with the camera's AE target FPS upper bound for standard video sessions.
+     */
+    fun computeMaxFpsFromMinDurationNs(minDurationNs: Long, maxAeTargetFps: Int): Int {
+        val safeAeMax = maxAeTargetFps.coerceIn(15, 240)
+        if (minDurationNs <= 0L) return safeAeMax.coerceAtMost(30)
+        val rawFps = (1_000_000_000.0 / minDurationNs.toDouble()).roundToInt().coerceIn(1, 240)
+        return minOf(rawFps, safeAeMax)
     }
 
     private fun chooseBestPreviewSize(sizes: List<Size>): Size {

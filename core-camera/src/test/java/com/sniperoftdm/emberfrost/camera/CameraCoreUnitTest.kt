@@ -104,4 +104,12 @@ class CameraCoreUnitTest {
         assertFalse(blurry.accepted)
         assertEquals(2.4, blurry.blurPx, 1e-6)
     }
+
+    @Test
+    fun sensorVideoFpsFromMinDuration_intersectsDurationAndAeFpsCeiling() {
+        assertEquals(60, CameraCapabilitiesProbe.computeMaxFpsFromMinDurationNs(16_666_667L, 60))
+        assertEquals(30, CameraCapabilitiesProbe.computeMaxFpsFromMinDurationNs(33_333_333L, 60))
+        assertEquals(60, CameraCapabilitiesProbe.computeMaxFpsFromMinDurationNs(8_333_333L, 60))
+        assertEquals(30, CameraCapabilitiesProbe.computeMaxFpsFromMinDurationNs(0L, 60))
+    }
 }
