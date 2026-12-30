@@ -25,6 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -331,20 +334,22 @@ fun WbTintAndEyedropperBar(
                         .clip(RoundedCornerShape(6.dp))
                         .background(EmberfrostColors.AmberWarn.copy(alpha = 0.15f))
                         .border(1.dp, EmberfrostColors.AmberWarn.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                        .then(if (onAutoSceneClick != null) Modifier.clickable(onClick = onAutoSceneClick) else Modifier)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .semantics { contentDescription = "$autoSceneLabel, open sun compass" }
+                        .then(if (onAutoSceneClick != null) Modifier.clickable(role = Role.Button, onClick = onAutoSceneClick) else Modifier)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
                 Text(
-                    text = if (eyedropperActive) "TAP GRAY" else "PICK WB",
+                    text = if (eyedropperActive) "Tap Gray" else "Pick WB",
                     color = if (eyedropperActive) Color.Black else EmberfrostColors.FrostCyan,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(if (eyedropperActive) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
-                        .clickable(onClick = onToggleEyedropper)
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .semantics { contentDescription = if (eyedropperActive) "Tap neutral gray surface to sample white balance" else "Pick white balance from preview" }
+                        .clickable(role = Role.Button, onClick = onToggleEyedropper)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
         }

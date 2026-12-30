@@ -31,6 +31,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -207,20 +210,24 @@ fun CinemaVideoOverlayHud(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(EmberfrostColors.AmberWarn)
-                                .clickable(onClick = onPauseResume)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .semantics {
+                                    contentDescription = if (isPaused) "Resume video recording" else "Pause video recording"
+                                }
+                                .clickable(role = Role.Button, onClick = onPauseResume)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                         Text(
                             text = "+ MARKER",
-                            color = Color.White,
+                            color = Color.Black,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(EmberfrostColors.EmberPrimary)
-                                .clickable(onClick = onAddMarker)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .semantics { contentDescription = "Add timeline marker" }
+                                .clickable(role = Role.Button, onClick = onAddMarker)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
                 }
