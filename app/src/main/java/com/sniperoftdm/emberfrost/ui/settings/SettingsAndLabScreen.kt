@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,8 +63,12 @@ import com.sniperoftdm.emberfrost.root.ReadOnlyTelemetryCollector
 import com.sniperoftdm.emberfrost.storage.efhdr.EfhdrBenchmarkReport
 import com.sniperoftdm.emberfrost.storage.efhdr.EfhdrBenchmarkRunner
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
+import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaGuard
+import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
 import com.sniperoftdm.emberfrost.ui.EmberfrostUserPrefs
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
+import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
+import com.sniperoftdm.emberfrost.video.VideoCodecOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,9 +76,10 @@ import java.io.File
 import java.util.Locale
 
 private enum class SettingsSectionTab(val label: String) {
-    ERGONOMICS("Studio"),
+    ERGONOMICS("General"),
+    DIAGNOSTICS("Diagnostics"),
     MODELS_TIER("Offline AI"),
-    ROOT_TURBO("Root (Opt-In)"),
+    ROOT_TURBO("Root"),
     BENCHMARK_LAB("Bench Lab")
 }
 
@@ -80,6 +87,7 @@ private enum class SettingsSectionTab(val label: String) {
  * Track 8 Settings, Offline Model Registry, Transparent Opt-In Root Turbo (Q3),
  * and Interactive On-Device Benchmark Lab.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsAndLabScreen(
     prefs: EmberfrostUserPrefs,
@@ -132,24 +140,24 @@ fun SettingsAndLabScreen(
             }
         }
 
-        // Section Tabs
-        Row(
+        // Section Tabs (FlowRow prevents horizontal clipping on narrow displays)
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(EmberfrostColors.SurfaceDark)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SettingsSectionTab.entries.forEach { tab ->
                 val active = activeTab == tab
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
                         .border(1.dp, if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
                         .clickable { activeTab = tab }
-                        .padding(vertical = 7.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -290,6 +298,74 @@ fun SettingsAndLabScreen(
                         }
                         tileStatus?.let {
                             Text(it, color = EmberfrostColors.FrostCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+
+                SettingsSectionTab.DIAGNOSTICS -> {
+                    val quotaDecision = remember(activeTab) {
+                        StorageQuotaGuard().evaluateForRoot(File(context.filesDir, "scenes"), 4000, 3000, 8)
+                    }
+                    val freeGb = quotaDecision.availableSpaceBytes / (1024.0 * 1024.0 * 1024.0)
+                    val quotaOk = quotaDecision.status != StorageQuotaStatus.BLOCKED_QUOTA_EXCEEDED
+                    val videoAudit = remember(activeTab) {
+                        runCatching {
+                            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                            val backId = cm.cameraIdList.firstOrNull() ?: "0"
+                            VideoCapabilitiesProber.probeCameraVideoCapabilities(cm, backId, VideoCodecOption.HEVC).auditReport
+                        }.getOrNull()
+                    }
+
+                    SettingsCard("Hardware Diagnostics (Developer View)") {
+                        Text(
+                            text = "Moved off the main viewfinder to keep shooting clean. Zero root required.",
+                            color = EmberfrostColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DiagnosticMetricChip(
+                                label = "RAW FREE",
+                                value = "${"%.1f".format(freeGb)} GB${if (quotaOk) "" else " LOW"}",
+                                accent = if (quotaOk) EmberfrostColors.EmeraldOk else EmberfrostColors.CrimsonClip
+                            )
+                            DiagnosticMetricChip(
+                                label = "THERMAL",
+                                value = telemetryNow.thermalStatusLabel,
+                                accent = EmberfrostColors.FrostCyan
+                            )
+                            DiagnosticMetricChip(
+                                label = "TIER",
+                                value = tierReport.tier.displayName.substringBefore('(').trim(),
+                                accent = EmberfrostColors.EmberPrimary
+                            )
+                            telemetryNow.visibleMetricPills().forEach { (k, v) ->
+                                DiagnosticMetricChip(label = k, value = v, accent = EmberfrostColors.TextSecondary)
+                            }
+                        }
+                    }
+
+                    SettingsCard("Video Capability Intersection Audit") {
+                        if (videoAudit != null) {
+                            Text(
+                                text = "Codec: ${videoAudit.codec.label}\n" +
+                                    "Sensor max: ${videoAudit.sensorMax.label}\n" +
+                                    "Codec max: ${videoAudit.codecMax.label}\n" +
+                                    "Effective max: ${videoAudit.effectiveMax.label}\n" +
+                                    "Status: ${videoAudit.reasonIfClamped ?: "Unclamped (sensor matches encoder)"}",
+                                color = EmberfrostColors.FrostCyan,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        } else {
+                            Text(
+                                text = "Camera sensor stream probe unavailable until camera permission is granted.",
+                                color = EmberfrostColors.TextMuted,
+                                fontSize = 10.sp
+                            )
                         }
                     }
                 }
@@ -572,5 +648,19 @@ private fun SettingSwitchRow(
             Text(subtitle, color = EmberfrostColors.TextMuted, fontSize = 10.sp)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun DiagnosticMetricChip(label: String, value: String, accent: Color) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(EmberfrostColors.SurfaceElevated)
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = EmberfrostColors.TextMuted, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+        Text(value, color = accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
     }
 }

@@ -290,7 +290,7 @@ fun AfRackFocusPullPanel(
 }
 
 /**
- * Bipolar Green-Magenta Tint slider + WB Eyedropper trigger embedded under White Balance dial.
+ * Bipolar Green-Magenta Tint slider + WB Eyedropper + Auto Scene solar chip embedded in White Balance panel/sheet.
  */
 @Composable
 fun WbTintAndEyedropperBar(
@@ -298,54 +298,96 @@ fun WbTintAndEyedropperBar(
     eyedropperActive: Boolean,
     onTintChange: (Float) -> Unit,
     onResetTint: () -> Unit,
-    onToggleEyedropper: () -> Unit
+    onToggleEyedropper: () -> Unit,
+    autoSceneLabel: String? = null,
+    onAutoSceneClick: (() -> Unit)? = null
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(EmberfrostColors.SurfaceDark)
             .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(
-            text = if (eyedropperActive) "TAP GRAY" else "PICK WB",
-            color = if (eyedropperActive) Color.Black else EmberfrostColors.FrostCyan,
-            fontSize = 9.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (eyedropperActive) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
-                .clickable(onClick = onToggleEyedropper)
-                .padding(horizontal = 7.dp, vertical = 4.dp)
-        )
-        Text(
-            text = "G",
-            color = Color(0xFF22C55E),
-            fontSize = 9.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold
-        )
-        Slider(
-            value = tint,
-            onValueChange = onTintChange,
-            valueRange = -1.0f..1.0f,
-            colors = SliderDefaults.colors(
-                thumbColor = if (tint >= 0f) Color(0xFFEC4899) else Color(0xFF22C55E),
-                activeTrackColor = Color(0xFFEC4899)
-            ),
-            modifier = Modifier.weight(1f).height(24.dp)
-        )
-        Text(
-            text = "M %+.2f".format(tint),
-            color = Color(0xFFEC4899),
-            fontSize = 9.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.clickable(onClick = onResetTint)
-        )
+        if (autoSceneLabel != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = autoSceneLabel,
+                    color = EmberfrostColors.AmberWarn,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(EmberfrostColors.AmberWarn.copy(alpha = 0.15f))
+                        .border(1.dp, EmberfrostColors.AmberWarn.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .then(if (onAutoSceneClick != null) Modifier.clickable(onClick = onAutoSceneClick) else Modifier)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+                Text(
+                    text = if (eyedropperActive) "TAP GRAY" else "PICK WB",
+                    color = if (eyedropperActive) Color.Black else EmberfrostColors.FrostCyan,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (eyedropperActive) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
+                        .clickable(onClick = onToggleEyedropper)
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (autoSceneLabel == null) {
+                Text(
+                    text = if (eyedropperActive) "TAP GRAY" else "PICK WB",
+                    color = if (eyedropperActive) Color.Black else EmberfrostColors.FrostCyan,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (eyedropperActive) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
+                        .clickable(onClick = onToggleEyedropper)
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                )
+            }
+            Text(
+                text = "G",
+                color = Color(0xFF22C55E),
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            )
+            Slider(
+                value = tint,
+                onValueChange = onTintChange,
+                valueRange = -1.0f..1.0f,
+                colors = SliderDefaults.colors(
+                    thumbColor = if (tint >= 0f) Color(0xFFEC4899) else Color(0xFF22C55E),
+                    activeTrackColor = Color(0xFFEC4899)
+                ),
+                modifier = Modifier.weight(1f).height(24.dp)
+            )
+            Text(
+                text = "M %+.2f".format(tint),
+                color = Color(0xFFEC4899),
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.clickable(onClick = onResetTint)
+            )
+        }
     }
 }
 

@@ -504,30 +504,21 @@ fun EmberfrostViewfinderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val isCinemaPro = hudDensity == ViewfinderHudDensity.CINEMA_HUD_PRO
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TelemetryBadge(
-                            text = if (telemetry.isRawCaptureActive) "RAW+JPG" else "JPEG",
+                            text = if (telemetry.manualControl.manualIso != null ||
+                                telemetry.manualControl.manualExposureNs != null ||
+                                telemetry.manualControl.manualKelvin != null ||
+                                telemetry.manualControl.manualFocusDiopters != null
+                            ) "MANUAL" else "AUTO",
                             accent = EmberfrostColors.EmberPrimary
                         )
                         TelemetryBadge(
-                            text = if (isCinemaPro) "HUD PRO" else "PRO HUD",
-                            accent = if (isCinemaPro) EmberfrostColors.FrostCyan else EmberfrostColors.TextSecondary,
-                            onClick = {
-                                hudDensity = if (isCinemaPro) {
-                                    ViewfinderHudDensity.MIRRORLESS_PRECISION
-                                } else {
-                                    ViewfinderHudDensity.CINEMA_HUD_PRO
-                                }
-                            }
-                        )
-                        TelemetryBadge(
-                            text = "${solarSnapshot.lightBand.name.substringBefore('_')} ${"%.0f°".format(solarSnapshot.elevationDeg)}",
-                            accent = EmberfrostColors.AmberWarn,
-                            onClick = onOpenAstroCompass
+                            text = telemetry.activeLens?.zoomLabel ?: "1×",
+                            accent = EmberfrostColors.FrostCyan
                         )
                     }
 
@@ -537,7 +528,7 @@ fun EmberfrostViewfinderScreen(
                     ) {
                         IconButton(
                             onClick = { guideMode = guideMode.next() },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.GridOn,
@@ -551,7 +542,7 @@ fun EmberfrostViewfinderScreen(
                                 val nextOrd = (selfTimer.ordinal + 1) % SelfTimerMode.entries.size
                                 selfTimer = SelfTimerMode.entries[nextOrd]
                             },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.Timer,
@@ -560,15 +551,7 @@ fun EmberfrostViewfinderScreen(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
-                        IconButton(onClick = onOpenAstroCompass, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Outlined.Explore,
-                                contentDescription = "Sun Compass",
-                                tint = EmberfrostColors.AmberWarn,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
                             Icon(
                                 Icons.Outlined.Settings,
                                 contentDescription = "Settings",
@@ -736,25 +719,6 @@ fun EmberfrostViewfinderScreen(
                                 }
                             }
                         )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val freeGb = quotaDecision.availableSpaceBytes / (1024.0 * 1024.0 * 1024.0)
-                            val quotaOk = quotaDecision.status != StorageQuotaStatus.BLOCKED_QUOTA_EXCEEDED
-                            TelemetryBadge(
-                                text = "RAW ${"%.1f".format(freeGb)} GB${if (quotaOk) "" else " LOW"}",
-                                accent = if (quotaOk) EmberfrostColors.EmeraldOk else EmberfrostColors.CrimsonClip
-                            )
-                            if (showTelemetryStripR7) {
-                                hwTelemetry.visibleMetricPills().forEach { (k, v) ->
-                                    TelemetryBadge("$k $v", EmberfrostColors.TextSecondary)
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -1081,12 +1045,18 @@ fun EmberfrostViewfinderScreen(
                         )
                     }
                     if (dial == ActiveManualDial.WB) {
+                        val sceneName = solarSnapshot.lightBand.name
+                            .substringBefore('_')
+                            .lowercase(Locale.US)
+                            .replaceFirstChar { it.uppercase(Locale.US) }
                         WbTintAndEyedropperBar(
                             tint = telemetry.manualControl.manualTint,
                             eyedropperActive = wbEyedropperActive,
                             onTintChange = { t -> cameraController.updateManualControl { it.copy(manualTint = t, manualKelvin = it.manualKelvin ?: 5600) } },
                             onResetTint = { cameraController.updateManualControl { it.copy(manualTint = 0f) } },
-                            onToggleEyedropper = { wbEyedropperActive = !wbEyedropperActive }
+                            onToggleEyedropper = { wbEyedropperActive = !wbEyedropperActive },
+                            autoSceneLabel = "Auto scene · $sceneName",
+                            onAutoSceneClick = onOpenAstroCompass
                         )
                     }
                     ActiveManualDialPanel(
@@ -1488,16 +1458,7 @@ fun EmberfrostViewfinderScreen(
                 }
             }
 
-            if (hudDensity != ViewfinderHudDensity.PURE_VIEWFINDER) {
-                Text(
-                    text = "${telemetry.statusMessage} · ${tierReport.tier.displayName.substringBefore('(').trim()}",
-                    color = EmberfrostColors.TextMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            // Clean footer (hardware/pipeline jargon relocated to Settings → Diagnostics)
         }
     }
 }
