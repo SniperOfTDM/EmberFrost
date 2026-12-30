@@ -163,9 +163,17 @@ class MainActivity : ComponentActivity() {
                                 embedC2paIntegrityProof = userPrefs.embedC2paIntegrityProof,
                                 leftHandedErgonomics = userPrefs.leftHandedErgonomics,
                                 defaultCinemaHudPro = userPrefs.defaultCinemaHudPro,
+                                defaultSimpleMode = userPrefs.defaultSimpleMode,
+                                gridLinesEnabled = userPrefs.gridLinesEnabled,
+                                horizonTickEnabled = userPrefs.horizonTickEnabled,
                                 hapticsEnabled = userPrefs.hapticsEnabled,
                                 showTelemetryStripR7 = userPrefs.rootSettings.enableReadOnlyTelemetryStripR7,
                                 vaultCount = vaultEntries.size,
+                                onUpdateExportFormat = { nextFmt ->
+                                    val next = userPrefs.copy(defaultExportFormat = nextFmt)
+                                    userPrefs = next
+                                    prefsStore.save(next)
+                                },
                                 onRequestCameraPermission = {
                                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                 },
