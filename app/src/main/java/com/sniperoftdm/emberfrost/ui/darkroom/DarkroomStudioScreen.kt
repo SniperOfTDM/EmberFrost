@@ -48,6 +48,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,11 +79,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sniperoftdm.emberfrost.gl.DarkroomNodeStage
+import com.sniperoftdm.emberfrost.gl.DarkroomRenderConfig
 import com.sniperoftdm.emberfrost.gl.DehazeGlareParams
 import com.sniperoftdm.emberfrost.ml.HardwareTierReport
 import com.sniperoftdm.emberfrost.nativecore.EmberfrostNative
+import com.sniperoftdm.emberfrost.storage.darkroom.DarkroomRenderEngine
+import com.sniperoftdm.emberfrost.storage.darkroom.DarkroomRenderResult
 import com.sniperoftdm.emberfrost.storage.darkroom.TiledDarkroomStageHandlers
 import com.sniperoftdm.emberfrost.storage.editor.CropAspectRatio
+import com.sniperoftdm.emberfrost.storage.editor.CustomLutStore
 import com.sniperoftdm.emberfrost.storage.editor.EditRecipe
 import com.sniperoftdm.emberfrost.storage.editor.EditRecipeClipboard
 import com.sniperoftdm.emberfrost.storage.editor.EditRecipeHistory
@@ -90,6 +95,7 @@ import com.sniperoftdm.emberfrost.storage.editor.RecipeLensDna
 import com.sniperoftdm.emberfrost.storage.editor.ScenePacketRecipeStore
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
+import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
 import com.sniperoftdm.emberfrost.ui.components.SplitCurtainHandleOverlay
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
@@ -182,10 +188,17 @@ fun DarkroomStudioScreen(
                     srcScaled.recycle(); refScaled.recycle(); refBmp.recycle()
                     val baked = EmberfrostNative.bakeReinhardLutRgba16f(srcRgb, 64, 64, refRgb, 64, 64, 33)
                     if (baked != null) {
-                        updateRecipe("Single-Photo Look DNA") {
-                            it.copy(lutAssetId = "custom_reinhard_33", lutStrength = 0.85f)
+                        val customLutId = "custom_reinhard_33"
+                        CustomLutStore.putInMemory(customLutId, 33, baked)
+                        entry.packetDirPath?.let { dir ->
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { CustomLutStore.saveToPacketAtomic(File(dir), customLutId, 33, baked) }
+                            }
                         }
-                        statusBanner = "Baked 33³ OKLab Reinhard LUT from reference photo (${baked.size} half-floats)"
+                        updateRecipe("Single-Photo Look DNA") {
+                            it.copy(lutAssetId = customLutId, lutStrength = 0.85f)
+                        }
+                        statusBanner = "Baked & wired 33³ OKLab Reinhard LUT (${baked.size} half-floats)"
                     } else {
                         statusBanner = "Unable to bake LUT from selected photo"
                     }
@@ -196,7 +209,40 @@ fun DarkroomStudioScreen(
         }
     }
 
-    val liveColorFilter = remember(recipe) { buildLivePreviewColorFilter(recipe) }
+    val renderEngine = remember(context) {
+        DarkroomRenderEngine(
+            context = context.applicationContext,
+            customLutResolver = { dir, lutId ->
+                CustomLutStore.loadFromPacketOrMemory(dir, lutId) ?: runCatching {
+                    QuickLookLutFactory.PREVIEW_LUT_SIZE to QuickLookLutFactory.buildRgba16fForPreset(lutId)
+                }.getOrNull()
+            }
+        )
+    }
+
+    var renderedPreview by remember(entry.id) { mutableStateOf<DarkroomRenderResult?>(null) }
+
+    // Real tiled GLES 3.2 DarkroomGlGraph preview (1024px long edge, 256x256 tiles + glFenceSync,
+    // fast 33^3 LUT path when heavy spatial passes are default; replaces ColorMatrix placeholder)
+    LaunchedEffect(bitmap, recipe) {
+        val src = bitmap ?: return@LaunchedEffect
+        val pktDir = entry.packetDirPath?.let { File(it) }
+        val result = withContext(Dispatchers.Default) {
+            runCatching {
+                renderEngine.renderBitmap(
+                    sourceBitmap = src,
+                    recipe = recipe,
+                    packetDir = pktDir,
+                    maxLongEdgePx = DarkroomRenderConfig.DEFAULT_PREVIEW_MAX_EDGE_PX,
+                    preferLinearEfhdr = false
+                )
+            }.getOrNull()
+        }
+        if (result != null) {
+            renderedPreview = result
+        }
+    }
+
     val pipelineNodes = remember(recipe, entry.widthPx, entry.heightPx) {
         TiledDarkroomStageHandlers.buildRenderConfig(recipe)
             .describePipelineNodes(entry.widthPx.coerceAtLeast(256), entry.heightPx.coerceAtLeast(256))
@@ -362,12 +408,12 @@ fun DarkroomStudioScreen(
                     val rotMod = Modifier
                         .fillMaxSize()
                         .graphicsLayer(rotationZ = recipe.straightenDeg)
-                    // Graded right side
+                    // Graded right side rendered through real GLES 3.2 DarkroomGlGraph / 33^3 LUT
+                    val gradedBmp = renderedPreview?.bitmap ?: bitmap!!
                     Image(
-                        bitmap = bitmap!!.asImageBitmap(),
+                        bitmap = gradedBmp.asImageBitmap(),
                         contentDescription = "Graded Preview",
                         contentScale = ContentScale.Fit,
-                        colorFilter = liveColorFilter,
                         modifier = rotMod
                     )
                     // Original unadjusted left side
@@ -382,6 +428,24 @@ fun DarkroomStudioScreen(
                                 }
                             }
                         )
+                    }
+                    renderedPreview?.let { previewStats ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xB806080D))
+                                .border(1.dp, EmberfrostColors.FrostCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "${previewStats.backend.label} · ${previewStats.renderTimeMs}ms (${"%.0f".format(previewStats.estimatedFps)} fps)",
+                                color = EmberfrostColors.FrostCyan,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 } else {
                     val swatches = entry.colorProfile.dominantSwatchesRgb
@@ -866,30 +930,6 @@ private fun StudioChip(label: String, active: Boolean, onClick: () -> Unit) {
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
         )
     }
-}
-
-private fun buildLivePreviewColorFilter(recipe: EditRecipe): ColorFilter {
-    val expGain = 2.0.pow((recipe.exposureEv * 0.45).toDouble()).toFloat().coerceIn(0.35f, 2.8f)
-    val c = recipe.agxContrast.coerceIn(0.6f, 1.5f)
-    val wbNorm = ((recipe.whiteBalanceKelvin - 6500) / 4500f).coerceIn(-0.6f, 0.6f)
-    val rScale = (1f + 0.22f * wbNorm) * expGain * c
-    val gScale = (1f + 0.14f * recipe.whiteBalanceTint) * expGain * c
-    val bScale = (1f - 0.22f * wbNorm) * expGain * c
-    val offset = (-0.5f * c + 0.5f) * 255f + (recipe.dehazeBeta * -6f)
-
-    val mat = ColorMatrix(
-        floatArrayOf(
-            rScale, 0f, 0f, 0f, offset,
-            0f, gScale, 0f, 0f, offset,
-            0f, 0f, bScale, 0f, offset,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-    if (recipe.lutAssetId != null && recipe.lutStrength > 0.01f) {
-        val sat = ColorMatrix().apply { setToSaturation(1f + recipe.lutStrength * 0.22f) }
-        mat.timesAssign(sat)
-    }
-    return ColorFilter.colorMatrix(mat)
 }
 
 private fun loadEditableBitmap(context: android.content.Context, uriOrPath: String): Bitmap? {
