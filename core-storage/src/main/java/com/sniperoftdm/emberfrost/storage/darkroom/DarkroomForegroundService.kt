@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
 import com.sniperoftdm.emberfrost.ml.HardwareTier
 import com.sniperoftdm.emberfrost.ml.HardwareTierDetector
 import com.sniperoftdm.emberfrost.storage.packet.ScenePacketStore
@@ -71,6 +73,13 @@ class DarkroomForegroundService : Service() {
             return
         }
 
+        // Thermal safety guard: pause background :darkroom queue at THERMAL_STATUS_SEVERE+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            Log.w(TAG, "Pausing :darkroom queue due to thermal status ${pm.currentThermalStatus}")
+            return
+        }
+
         val queueStore = DarkroomQueueStore(packetStore)
         val pending = queueStore.listPendingJobs(hardwareTier = tierReport.tier)
         if (pending.isEmpty()) return
@@ -81,6 +90,10 @@ class DarkroomForegroundService : Service() {
         )
 
         for (job in pending) {
+            if (pm != null && pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                Log.w(TAG, "Stopping :darkroom queue mid-batch at thermal status ${pm.currentThermalStatus}")
+                break
+            }
             runCatching { stateMachine.executeOrResume(job) }
         }
     }
@@ -91,9 +104,14 @@ class DarkroomForegroundService : Service() {
     }
 
     companion object {
-        fun enqueue(context: Context) {
-            val intent = Intent(context, DarkroomForegroundService::class.java)
-            context.startForegroundService(intent)
+        private const val TAG = "EmberfrostDarkroomSvc"
+        const val EXTRA_SCENE_ID = "extra_scene_id"
+
+        fun enqueue(context: Context, sceneId: String? = null) {
+            val intent = Intent(context, DarkroomForegroundService::class.java).apply {
+                if (sceneId != null) putExtra(EXTRA_SCENE_ID, sceneId)
+            }
+            runCatching { context.startForegroundService(intent) }
         }
     }
 }
