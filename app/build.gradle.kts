@@ -13,8 +13,8 @@ android {
         applicationId = "com.sniperoftdm.emberfrost"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 30
-        versionName = "2.3.1-4k60-video"
+        versionCode = 31
+        versionName = "2.3.2-video-gallery"
 
         ndk {
             val dualAbi = findProperty("emberfrost.dualAbi")?.toString()?.toBoolean() == true

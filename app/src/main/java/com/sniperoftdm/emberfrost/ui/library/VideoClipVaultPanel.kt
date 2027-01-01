@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,11 +45,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.sniperoftdm.emberfrost.storage.export.AndroidMediaStorePublisher
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipFilter
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipSidecarRecord
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
 import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -60,6 +66,7 @@ fun VideoClipVaultPanel(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val store = remember(context) { VideoClipVaultStore(File(context.filesDir, "video_vault")) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var codecFilter by remember { mutableStateOf<String?>(null) }
@@ -68,6 +75,7 @@ fun VideoClipVaultPanel(
     var selectedClipIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var inspectedClip by remember { mutableStateOf<VideoClipSidecarRecord?>(null) }
     var playingVideoPath by remember { mutableStateOf<String?>(null) }
+    var exportingToGallery by remember { mutableStateOf(false) }
 
     val clips = remember(refreshTick, codecFilter, minFpsFilter, hdrOnly) {
         store.listClips(
@@ -102,6 +110,91 @@ fun VideoClipVaultPanel(
                 minFpsFilter = if (minFpsFilter == 60) null else 60
             }
             VideoFilterPill("HDR 10-bit", hdrOnly) { hdrOnly = !hdrOnly }
+        }
+
+        // One-tap Save All Vault Videos to System Gallery (DCIM/EmberFrost) — migrates older clips cleanly
+        if (clips.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(EmberfrostColors.CardFillBrush)
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${clips.size} video clip(s) in Vault",
+                        color = EmberfrostColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Export older app clips to system Gallery (DCIM/EmberFrost)",
+                        color = EmberfrostColors.TextMuted,
+                        fontSize = 9.sp
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (exportingToGallery) EmberfrostColors.SurfacePill else EmberfrostColors.EmberPrimary)
+                        .clickable(enabled = !exportingToGallery) {
+                            exportingToGallery = true
+                            val targets = clips.toList()
+                            scope.launch {
+                                val (exported, skipped, missing) = withContext(Dispatchers.IO) {
+                                    val publisher = AndroidMediaStorePublisher(context.applicationContext)
+                                    var exp = 0
+                                    var skip = 0
+                                    var miss = 0
+                                    for (c in targets) {
+                                        val f = File(c.filePath)
+                                        if (!f.exists() || f.length() <= 1024L) {
+                                            miss++
+                                            continue
+                                        }
+                                        if (publisher.isVideoAlreadyInGallery(f.name)) {
+                                            skip++
+                                            continue
+                                        }
+                                        if (publisher.publishVideoFile(sourceFile = f) != null) {
+                                            exp++
+                                        } else {
+                                            miss++
+                                        }
+                                    }
+                                    Triple(exp, skip, miss)
+                                }
+                                exportingToGallery = false
+                                val parts = buildList {
+                                    if (exported > 0) add("Saved $exported video(s) to Gallery")
+                                    if (skipped > 0) add("$skipped already in Gallery")
+                                    if (missing > 0) add("$missing empty/unavailable")
+                                }
+                                onMessage(parts.ifEmpty { listOf("No videos exported") }.joinToString(" · "))
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Download,
+                        contentDescription = null,
+                        tint = if (exportingToGallery) EmberfrostColors.TextMuted else EmberfrostColors.TextOnAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (exportingToGallery) "Saving…" else "Save All to Gallery",
+                        color = if (exportingToGallery) EmberfrostColors.TextMuted else EmberfrostColors.TextOnAccent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         // Batch Delete Bar (automatically cleans up master + paired 1080p proxy!)
@@ -327,15 +420,18 @@ fun VideoClipVaultPanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.16f) else EmberfrostColors.SurfaceDark)
+                            .clip(RoundedCornerShape(18.dp))
+                            .then(
+                                if (selected) Modifier.background(EmberfrostColors.EmberSoftFill)
+                                else Modifier.background(EmberfrostColors.CardFillBrush)
+                            )
                             .border(
-                                1.dp,
-                                if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder,
-                                RoundedCornerShape(12.dp)
+                                width = if (selected) 1.dp else 0.75.dp,
+                                color = if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.BorderSubtle,
+                                shape = RoundedCornerShape(18.dp)
                             )
                             .clickable { inspectedClip = clip }
-                            .padding(10.dp),
+                            .padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -381,20 +477,58 @@ fun VideoClipVaultPanel(
                             }
                         }
 
-                        Text(
-                            text = if (selected) "SEL" else "PICK",
-                            color = if (selected) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfacePill)
-                                .clickable {
-                                    selectedClipIds = if (selected) selectedClipIds - clip.clipId else selectedClipIds + clip.clipId
-                                }
-                                .padding(horizontal = 11.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Gallery",
+                                color = EmberfrostColors.TextOnAccent,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(EmberfrostColors.FrostCyan)
+                                    .clickable(enabled = !exportingToGallery) {
+                                        exportingToGallery = true
+                                        scope.launch {
+                                            val msg = withContext(Dispatchers.IO) {
+                                                val f = File(clip.filePath)
+                                                if (!f.exists() || f.length() <= 1024L) {
+                                                    "Clip file missing or empty on disk"
+                                                } else {
+                                                    val pub = AndroidMediaStorePublisher(context.applicationContext)
+                                                    if (pub.isVideoAlreadyInGallery(f.name)) {
+                                                        "${f.name} is already in Gallery (DCIM/EmberFrost)"
+                                                    } else if (pub.publishVideoFile(sourceFile = f) != null) {
+                                                        "Saved ${f.name} to Gallery (DCIM/EmberFrost)"
+                                                    } else {
+                                                        "Failed to publish ${f.name} to Gallery"
+                                                    }
+                                                }
+                                            }
+                                            exportingToGallery = false
+                                            onMessage(msg)
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                            Text(
+                                text = if (selected) "SEL" else "PICK",
+                                color = if (selected) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfacePill)
+                                    .clickable {
+                                        selectedClipIds = if (selected) selectedClipIds - clip.clipId else selectedClipIds + clip.clipId
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -142,6 +142,26 @@ class AndroidMediaStorePublisher(
     }
 
     /**
+     * Checks whether a video with the exact displayName already exists in Android MediaStore.Video
+     * (so bulk "Save All to Gallery" exports are idempotent and never create duplicates).
+     */
+    fun isVideoAlreadyInGallery(
+        displayName: String,
+        relativePath: String = HybridExportOptions.DEFAULT_GALLERY_PATH
+    ): Boolean {
+        val resolver = context.contentResolver
+        val normalizedRel = if (relativePath.endsWith("/")) relativePath else "$relativePath/"
+        val projection = arrayOf(MediaStore.Video.Media._ID)
+        val selection = "${MediaStore.Video.Media.DISPLAY_NAME} = ? AND ${MediaStore.Video.Media.RELATIVE_PATH} = ?"
+        val args = arrayOf(displayName, normalizedRel)
+        return runCatching {
+            resolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, projection, selection, args, null)?.use { c ->
+                c.moveToFirst()
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    /**
      * Streams a finalized MP4/MOV video file into Android MediaStore.Video (`DCIM/EmberFrost`)
      * using atomic `IS_PENDING` visibility and a 256 KB copy buffer (safe for multi-GB 4K clips).
      */
