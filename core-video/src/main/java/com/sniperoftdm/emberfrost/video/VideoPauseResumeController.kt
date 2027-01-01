@@ -31,15 +31,16 @@ class VideoPauseResumeController(
     private val fps: Int = 30,
     private val dropFrame: Boolean = false
 ) {
-    private var transportState: VideoRecordTransportState = VideoRecordTransportState.IDLE
-    private var startMonotonicNs: Long = 0L
-    private var pauseEnteredNs: Long = 0L
-    private var accumulatedPausedNs: Long = 0L
+    @Volatile private var transportState: VideoRecordTransportState = VideoRecordTransportState.IDLE
+    @Volatile private var startMonotonicNs: Long = 0L
+    @Volatile private var pauseEnteredNs: Long = 0L
+    @Volatile private var accumulatedPausedNs: Long = 0L
     private val markers = mutableListOf<TimelineMarker>()
 
     val state: VideoRecordTransportState
         get() = transportState
 
+    @Synchronized
     fun start(nowMonotonicNs: Long = System.nanoTime()) {
         startMonotonicNs = nowMonotonicNs
         pauseEnteredNs = 0L
@@ -48,6 +49,7 @@ class VideoPauseResumeController(
         transportState = VideoRecordTransportState.RECORDING
     }
 
+    @Synchronized
     fun pause(nowMonotonicNs: Long = System.nanoTime()): Boolean {
         if (transportState != VideoRecordTransportState.RECORDING) return false
         pauseEnteredNs = nowMonotonicNs
@@ -55,6 +57,7 @@ class VideoPauseResumeController(
         return true
     }
 
+    @Synchronized
     fun resume(nowMonotonicNs: Long = System.nanoTime()): Boolean {
         if (transportState != VideoRecordTransportState.PAUSED) return false
         if (nowMonotonicNs > pauseEnteredNs) {
@@ -65,6 +68,7 @@ class VideoPauseResumeController(
         return true
     }
 
+    @Synchronized
     fun stop(nowMonotonicNs: Long = System.nanoTime()): Long {
         val activeMs = activeDurationMs(nowMonotonicNs)
         transportState = VideoRecordTransportState.STOPPED
@@ -75,6 +79,7 @@ class VideoPauseResumeController(
     fun shouldDropIncomingFrame(): Boolean = transportState != VideoRecordTransportState.RECORDING
 
     /** Adjusts raw monotonic microsecond PTS by subtracting all paused intervals for seamless playback. */
+    @Synchronized
     fun adjustPtsUs(rawMonotonicUs: Long): Long {
         val pausedUs = accumulatedPausedNs / 1000L
         val startUs = startMonotonicNs / 1000L

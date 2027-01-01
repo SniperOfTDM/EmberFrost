@@ -76,4 +76,20 @@ class Stage3VideoAudioPauseProxyTest {
         assertEquals("/tmp/EF_VID_101_proxy.mp4", updated?.proxyPath)
         assertEquals("/tmp/EF_VID_101_proxy.mp4", updated?.proxyFilePath)
     }
+
+    @Test
+    fun audioInitFallbackLadder_prefersCamcorderAndFallsBackRateAndChannels() {
+        val ladder96Stereo = ProAudioCaptureEngine.buildAudioInitCandidates(
+            requestedSampleRateHz = 96_000,
+            requestedChannels = 2
+        )
+        assertTrue(ladder96Stereo.isNotEmpty())
+        // First candidate uses CAMCORDER at requested 96kHz stereo
+        assertEquals(android.media.MediaRecorder.AudioSource.CAMCORDER, ladder96Stereo.first().audioSource)
+        assertEquals(96_000, ladder96Stereo.first().sampleRateHz)
+        assertEquals(2, ladder96Stereo.first().channels)
+        // Includes 48kHz stereo fallback and 48kHz mono fallback so built-in mics without 96kHz/stereo never fail silently
+        assertTrue(ladder96Stereo.any { it.sampleRateHz == 48_000 && it.channels == 2 && it.audioSource == android.media.MediaRecorder.AudioSource.CAMCORDER })
+        assertTrue(ladder96Stereo.any { it.sampleRateHz == 48_000 && it.channels == 1 && it.audioSource == android.media.MediaRecorder.AudioSource.MIC })
+    }
 }

@@ -58,6 +58,7 @@ private enum class EmberfrostDestination {
 class MainActivity : ComponentActivity() {
 
     private var hasCameraPermission by mutableStateOf(false)
+    private var hasAudioPermission by mutableStateOf(false)
     private var hasMediaPermission by mutableStateOf(false)
 
     private val cameraPermissionLauncher = registerForActivityResult(
@@ -66,10 +67,29 @@ class MainActivity : ComponentActivity() {
         hasCameraPermission = granted
     }
 
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+    }
+
     private val mediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMediaPermission = granted
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hasCameraPermission = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        hasAudioPermission = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        hasMediaPermission = ContextCompat.checkSelfPermission(
+            this, requiredMediaReadPermission()
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun requiredMediaReadPermission(): String =
@@ -98,6 +118,10 @@ class MainActivity : ComponentActivity() {
 
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        hasAudioPermission = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
         hasMediaPermission = ContextCompat.checkSelfPermission(
@@ -165,6 +189,7 @@ class MainActivity : ComponentActivity() {
                         EmberfrostDestination.VIEWFINDER -> {
                             EmberfrostViewfinderScreen(
                                 hasCameraPermission = hasCameraPermission,
+                                hasAudioPermission = hasAudioPermission,
                                 tierReport = tierReport,
                                 packetStore = packetStore,
                                 defaultExportFormat = userPrefs.defaultExportFormat,
@@ -187,6 +212,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRequestCameraPermission = {
                                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                onRequestAudioPermission = {
+                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 },
                                 onOpenVault = {
                                     destination = EmberfrostDestination.VAULT_GALLERY

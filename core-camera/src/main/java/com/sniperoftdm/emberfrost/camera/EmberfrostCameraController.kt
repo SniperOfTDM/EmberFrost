@@ -115,6 +115,7 @@ class EmberfrostCameraController(
     private var activeVideoBundle: VideoSurfaceBundle? = null
     private var activeVideoUseHighSpeed: Boolean = false
     private var activeVideoUseMtkVendorHfps: Boolean = false
+    private var activeVideoAttachAnalyzer: Boolean = false
     private var solvedVideoIso: Int? = null
     private var solvedVideoExpNs: Long? = null
     private var lastClosedLoopUpdateMs: Long = 0L
@@ -391,6 +392,7 @@ class EmberfrostCameraController(
         activeVideoBundle = effectiveBundle
         activeVideoUseHighSpeed = useHighSpeed
         activeVideoUseMtkVendorHfps = useMtkVendor
+        activeVideoAttachAnalyzer = !useHighSpeed && effectiveBundle.proxyRecordSurface == null && analyzerReader?.surface != null
         solvedVideoIso = null
         solvedVideoExpNs = null
 
@@ -417,16 +419,21 @@ class EmberfrostCameraController(
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
                 runCatching { session.close() }
-                if (useHighSpeed) {
-                    // Fall back gracefully to regular session if HAL rejects high-speed session
+                if (useHighSpeed || effectiveBundle.proxyRecordSurface != null || analyzerReader?.surface != null) {
+                    // Fall back gracefully to a guaranteed 2-surface Preview + MainRecord regular session
+                    // if HAL rejects high-speed or 3-surface (Preview + 4K Record + YUV Analyzer) combinations.
                     activeVideoUseHighSpeed = false
-                    val fallbackBundle = effectiveBundle.copy(requiresHighSpeedSession = false)
-                    activeVideoBundle = fallbackBundle
+                    activeVideoAttachAnalyzer = false
+                    val minimalBundle = effectiveBundle.copy(
+                        requiresHighSpeedSession = false,
+                        proxyRecordSurface = null
+                    )
+                    activeVideoBundle = minimalBundle
                     val regularConfig = VideoCamera2SessionHelper.buildSessionConfiguration(
                         previewSurface = prevSurf,
-                        bundle = fallbackBundle,
+                        bundle = minimalBundle,
                         executor = executor,
-                        analyzerSurface = analyzerReader?.surface,
+                        analyzerSurface = null,
                         callback = object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(fallbackSession: CameraCaptureSession) {
                                 if (sessionGeneration.get() != generation) {
@@ -436,7 +443,7 @@ class EmberfrostCameraController(
                                 captureSession = fallbackSession
                                 _telemetry.value = _telemetry.value.copy(
                                     isVideoSessionActive = true,
-                                    statusMessage = "REC ${fallbackBundle.targetFps}fps (Normal fallback)"
+                                    statusMessage = "REC ${minimalBundle.targetFps}fps (2-stream fallback)"
                                 )
                                 applyVideoRepeatingRequest(generation)
                                 onSessionActive()
@@ -498,6 +505,7 @@ class EmberfrostCameraController(
     }
 
     override fun detachVideoRecordSurfaces() {
+        runCatching { captureSession?.stopRepeating() }
         val prevCap = activeLensProfile?.capabilities
         if (activeVideoUseHighSpeed && prevCap != null) {
             previewSurfaceTextureRef?.setDefaultBufferSize(prevCap.previewSize.width, prevCap.previewSize.height)
@@ -505,6 +513,7 @@ class EmberfrostCameraController(
         activeVideoBundle = null
         activeVideoUseHighSpeed = false
         activeVideoUseMtkVendorHfps = false
+        activeVideoAttachAnalyzer = false
         solvedVideoIso = null
         solvedVideoExpNs = null
         _telemetry.value = _telemetry.value.copy(
@@ -562,7 +571,7 @@ class EmberfrostCameraController(
                 manualControl = state.manualControl,
                 videoControl = vc,
                 activeArraySize = activeArraySize,
-                analyzerSurface = if (activeVideoUseHighSpeed) null else analyzerReader?.surface,
+                analyzerSurface = if (activeVideoAttachAnalyzer) analyzerReader?.surface else null,
                 useHighSpeedMode = activeVideoUseHighSpeed
             )
 

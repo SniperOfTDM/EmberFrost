@@ -140,6 +140,59 @@ class AndroidMediaStorePublisher(
             null
         }
     }
+
+    /**
+     * Streams a finalized MP4/MOV video file into Android MediaStore.Video (`DCIM/EmberFrost`)
+     * using atomic `IS_PENDING` visibility and a 256 KB copy buffer (safe for multi-GB 4K clips).
+     */
+    fun publishVideoFile(
+        sourceFile: File,
+        displayName: String = sourceFile.name,
+        mimeType: String = "video/mp4",
+        relativePath: String = HybridExportOptions.DEFAULT_GALLERY_PATH,
+        dateTakenEpochMs: Long = System.currentTimeMillis()
+    ): PublishedMediaEntry? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Video.Media.MIME_TYPE, mimeType)
+            put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
+            put(MediaStore.Video.Media.DATE_TAKEN, dateTakenEpochMs)
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+
+        val uri: Uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            var copied = 0L
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        copied += n
+                    }
+                    out.flush()
+                }
+            } ?: throw IllegalStateException("Unable to open MediaStore video stream for $uri")
+
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, doneValues, null, null)
+            PublishedMediaEntry(
+                displayName = displayName,
+                mimeType = mimeType,
+                contentUriString = uri.toString(),
+                byteCount = copied
+            )
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
 }
 
 /**

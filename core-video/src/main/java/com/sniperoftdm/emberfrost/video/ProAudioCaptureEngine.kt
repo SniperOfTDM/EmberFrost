@@ -14,6 +14,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.sniperoftdm.emberfrost.nativecore.EmberfrostNative
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -145,11 +146,26 @@ class ProAudioCaptureEngine(
 
     @Volatile private var running: Boolean = false
     @Volatile private var activeConfig: AudioCaptureConfig = AudioCaptureConfig()
+    @Volatile var activeSampleRateHz: Int = 48_000
+        private set
+    @Volatile var activeChannelCount: Int = 2
+        private set
+    @Volatile private var activeRecordingStartNs: Long = 0L
+    @Volatile private var resetClockRequested: Boolean = false
 
     private val _telemetry = MutableStateFlow(AudioTelemetryState())
     val telemetry: StateFlow<AudioTelemetryState> = _telemetry.asStateFlow()
 
     var onPcmBlockCaptured: ((pcm16: ShortArray, frameCount: Int, ptsUs: Long) -> Unit)? = null
+
+    /**
+     * Re-anchors the live audio stream to a fresh Camera2 recording start timestamp so
+     * pre-warmed AudioRecord starts emitting 0-based PTS aligned with video frame 0.
+     */
+    fun resetClockAnchor(recordingStartMonotonicNs: Long) {
+        activeRecordingStartNs = recordingStartMonotonicNs
+        resetClockRequested = true
+    }
 
     fun hasRequiredPermissions(route: AudioInputRoute): Boolean {
         val hasRecord = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -193,69 +209,121 @@ class ProAudioCaptureEngine(
         }
 
         activeConfig = config
-        val channelMask = if (config.channelMode == AudioChannelMode.STEREO) {
-            AudioFormat.CHANNEL_IN_STEREO
-        } else {
-            AudioFormat.CHANNEL_IN_MONO
-        }
-        val minBuf = AudioRecord.getMinBufferSize(config.sampleRate.hz, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-            .coerceAtLeast(4096)
+        val candidates = buildAudioInitCandidates(
+            requestedSampleRateHz = config.sampleRate.hz,
+            requestedChannels = config.channelMode.channelCount
+        )
 
-        val rec = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.UNPROCESSED,
-                config.sampleRate.hz,
-                channelMask,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        }.getOrElse {
-            AudioRecord(
-                MediaRecorder.AudioSource.CAMCORDER,
-                config.sampleRate.hz,
-                channelMask,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
+        var rec: AudioRecord? = null
+        var chosenCandidate: AudioRecordInitCandidate? = null
+        for (cand in candidates) {
+            val channelMask = if (cand.channels == 2) {
+                AudioFormat.CHANNEL_IN_STEREO
+            } else {
+                AudioFormat.CHANNEL_IN_MONO
+            }
+            val minBuf = AudioRecord.getMinBufferSize(cand.sampleRateHz, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+            if (minBuf <= 0) continue
+            val candidateRec = runCatching {
+                AudioRecord(
+                    cand.audioSource,
+                    cand.sampleRateHz,
+                    channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    (minBuf * 2).coerceAtLeast(8192)
+                )
+            }.getOrNull()
+            if (candidateRec != null && candidateRec.state == AudioRecord.STATE_INITIALIZED) {
+                rec = candidateRec
+                chosenCandidate = cand
+                break
+            } else {
+                runCatching { candidateRec?.release() }
+            }
         }
 
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { rec.release() }
+        if (rec == null || chosenCandidate == null) {
+            Log.e(TAG, "AudioRecord failed to initialize across all ${candidates.size} fallback candidates")
+            _telemetry.value = _telemetry.value.copy(
+                hotPlugFallbackMessage = "Microphone unavailable — recording video only",
+                isCapturing = false
+            )
             return false
         }
 
-        val preferred = findPreferredDevice(config.inputRoute)
-        val effectiveRoute = if (preferred != null) {
-            rec.setPreferredDevice(preferred)
-            config.inputRoute
+        val actualRate = chosenCandidate.sampleRateHz
+        val actualChannels = chosenCandidate.channels
+        activeSampleRateHz = actualRate
+        activeChannelCount = actualChannels
+
+        // Only pin setPreferredDevice for external routes (USB / Bluetooth).
+        // For INTERNAL_MIC, leave routing to CAMCORDER HAL so multi-mic stereo array works natively.
+        val effectiveRoute = if (config.inputRoute != AudioInputRoute.INTERNAL_MIC) {
+            val preferred = findPreferredDevice(config.inputRoute)
+            if (preferred != null) {
+                rec.setPreferredDevice(preferred)
+                config.inputRoute
+            } else {
+                AudioInputRoute.INTERNAL_MIC
+            }
         } else {
             AudioInputRoute.INTERNAL_MIC
         }
 
         registerHotPlugFallbackCallback(rec)
         audioRecord = rec
+        activeRecordingStartNs = recordingStartMonotonicNs
+        resetClockRequested = false
         running = true
+
+        val fallbackNotes = mutableListOf<String>()
+        if (effectiveRoute != config.inputRoute) {
+            fallbackNotes += "${config.inputRoute.label} not connected — using Internal Mic"
+        }
+        if (actualRate != config.sampleRate.hz || actualChannels != config.channelMode.channelCount) {
+            fallbackNotes += "Audio adjusted to ${actualRate / 1000}kHz ${if (actualChannels == 2) "Stereo" else "Mono"}"
+        }
+
         _telemetry.value = _telemetry.value.copy(
             activeRoute = effectiveRoute,
-            hotPlugFallbackMessage = if (effectiveRoute != config.inputRoute) {
-                "${config.inputRoute.label} not connected — fell back to Internal Mic"
-            } else null,
+            hotPlugFallbackMessage = fallbackNotes.takeIf { it.isNotEmpty() }?.joinToString(" · "),
             isCapturing = true
         )
 
-        val clockAligner = AudioSyncClockAligner(config.sampleRate.hz)
-        val blockFrames = (config.sampleRate.hz / 50).coerceIn(512, 2048) // ~20 ms meter cadence
-        val pcmBuf = ShortArray(blockFrames * config.channelMode.channelCount)
+        val clockAligner = AudioSyncClockAligner(actualRate)
+        val blockFrames = (actualRate / 50).coerceIn(512, 2048) // ~20 ms meter cadence
+        val pcmBuf = ShortArray(blockFrames * actualChannels)
         val tsObj = AudioTimestamp()
 
-        rec.startRecording()
+        runCatching { rec.startRecording() }.onFailure { err ->
+            Log.e(TAG, "AudioRecord.startRecording() failed: ${err.message}")
+            stop()
+            return false
+        }
+        if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            Log.e(TAG, "AudioRecord did not enter RECORDSTATE_RECORDING (state=${rec.recordingState})")
+            stop()
+            return false
+        }
+
+        Log.i(
+            TAG,
+            "AudioRecord started: source=${chosenCandidate.audioSource} rate=${actualRate}Hz ch=$actualChannels route=${effectiveRoute.label}"
+        )
+
         captureThread = Thread({
             var totalFrames = 0L
             var blockIdx = 0
             while (running) {
+                if (resetClockRequested) {
+                    resetClockRequested = false
+                    clockAligner.reset()
+                    totalFrames = 0L
+                    blockIdx = 0
+                }
                 val readSamples = rec.read(pcmBuf, 0, pcmBuf.size)
                 if (readSamples <= 0) continue
-                val readFrames = readSamples / config.channelMode.channelCount
+                val readFrames = readSamples / actualChannels
                 if (readFrames <= 0) continue
 
                 // Poll hardware AudioTimestamp every ~10 blocks (~200ms) for zero A/V sync drift
@@ -278,9 +346,9 @@ class ProAudioCaptureEngine(
                         EmberfrostNative.applyPcm16ClipGuardInPlace(
                             pcm16InOut = pcmBuf,
                             frameCount = readFrames,
-                            channels = cfg.channelMode.channelCount,
+                            channels = actualChannels,
                             ceilingDbfs = cfg.clipGuardCeilingDbfs,
-                            sampleRateHz = cfg.sampleRate.hz
+                            sampleRateHz = actualRate
                         )
                     }.getOrNull()
                     if (guardRes != null && guardRes.isNotEmpty()) {
@@ -293,12 +361,12 @@ class ProAudioCaptureEngine(
                     EmberfrostNative.measurePcm16VuPpm(
                         pcm16 = pcmBuf,
                         frameCount = readFrames,
-                        channels = cfg.channelMode.channelCount,
+                        channels = actualChannels,
                         prevPpmL = prev.ppmLeftDbfs,
                         prevPpmR = prev.ppmRightDbfs,
                         prevHoldL = prev.peakHoldLeftDbfs,
                         prevHoldR = prev.peakHoldRightDbfs,
-                        sampleRateHz = cfg.sampleRate.hz
+                        sampleRateHz = actualRate
                     )
                 }.getOrNull()
 
@@ -317,7 +385,7 @@ class ProAudioCaptureEngine(
                     )
                 }
 
-                val ptsUs = clockAligner.computeCorrectedPtsUs(totalFrames, recordingStartMonotonicNs)
+                val ptsUs = clockAligner.computeCorrectedPtsUs(totalFrames, activeRecordingStartNs)
                 totalFrames += readFrames
                 // Zero-allocation audio callback: pass reused pcmBuf directly (consumer copies synchronously)
                 onPcmBlockCaptured?.invoke(pcmBuf, readFrames, ptsUs)
@@ -368,7 +436,44 @@ class ProAudioCaptureEngine(
         _telemetry.value = _telemetry.value.copy(isCapturing = false)
     }
 
+    data class AudioRecordInitCandidate(
+        val audioSource: Int,
+        val sampleRateHz: Int,
+        val channels: Int
+    )
+
     companion object {
+        private const val TAG = "EmberfrostAudio"
+
+        /**
+         * Ordered AudioRecord initialization fallback ladder:
+         * 1. Prefer CAMCORDER (calibrated video-recording gain + dual-mic stereo array),
+         *    falling back to MIC and DEFAULT if HAL rejects CAMCORDER.
+         * 2. Prefer requested sample rate, falling back to 48 kHz -> 44.1 kHz (e.g. if built-in mic rejects 96 kHz).
+         * 3. Prefer requested channel count, falling back to MONO if stereo capture fails to initialize.
+         */
+        fun buildAudioInitCandidates(
+            requestedSampleRateHz: Int,
+            requestedChannels: Int
+        ): List<AudioRecordInitCandidate> {
+            val sources = listOf(
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.DEFAULT
+            )
+            val rates = linkedSetOf(requestedSampleRateHz.coerceIn(8_000, 96_000), 48_000, 44_100).toList()
+            val channels = linkedSetOf(requestedChannels.coerceIn(1, 2), 1).toList()
+            val out = ArrayList<AudioRecordInitCandidate>(sources.size * rates.size * channels.size)
+            for (ch in channels) {
+                for (rate in rates) {
+                    for (src in sources) {
+                        out.add(AudioRecordInitCandidate(src, rate, ch))
+                    }
+                }
+            }
+            return out
+        }
+
         /** Pure JVM fallback VU/PPM calculator used in headless unit tests when JNI is absent. */
         fun computeJvmFallbackPeakDbfs(pcm16: ShortArray): Float {
             if (pcm16.isEmpty()) return -96f
