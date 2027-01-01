@@ -367,7 +367,7 @@ class EmberfrostCameraController(
 
         val useHighSpeed = hsMatchSize != null
         val vendor4k60 = lensCap?.vendorHighFpsProbe?.vendor4k60Available == true
-        val useMtkVendor = !useHighSpeed && MtkVendorHighFpsHelper.isEligible(
+        val useMtkVendor = !useHighSpeed && bundle.targetFps >= 60 && MtkVendorHighFpsHelper.isEligible(
             enableVendorHfps = bundle.enableMtkVendorHfps,
             vendor4k60Available = vendor4k60,
             codecMimeType = bundle.codecMimeType
@@ -419,10 +419,11 @@ class EmberfrostCameraController(
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
                 runCatching { session.close() }
-                if (useHighSpeed || effectiveBundle.proxyRecordSurface != null || analyzerReader?.surface != null) {
+                if (useHighSpeed || useMtkVendor || effectiveBundle.proxyRecordSurface != null || analyzerReader?.surface != null) {
                     // Fall back gracefully to a guaranteed 2-surface Preview + MainRecord regular session
-                    // if HAL rejects high-speed or 3-surface (Preview + 4K Record + YUV Analyzer) combinations.
+                    // if HAL rejects high-speed, MTK vendor HFPS session params, or 3-surface combinations.
                     activeVideoUseHighSpeed = false
+                    activeVideoUseMtkVendorHfps = false
                     activeVideoAttachAnalyzer = false
                     val minimalBundle = effectiveBundle.copy(
                         requiresHighSpeedSession = false,
@@ -475,13 +476,27 @@ class EmberfrostCameraController(
             }
         }
 
+        // MediaTek HFPS requires `hfpsMode = int[]{1}` in SessionConfiguration.sessionParameters
+        // (listed in CameraCharacteristics.availableSessionKeys) as well as repeating requests!
+        val mtkSessionParams = if (useMtkVendor) {
+            runCatching {
+                device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                    MtkVendorHighFpsHelper.applyToRequestBuilder(this, effectiveBundle.targetFps)
+                }.build()
+            }.getOrNull()
+        } else null
+
         val sessionConfig = VideoCamera2SessionHelper.buildSessionConfiguration(
             previewSurface = prevSurf,
             bundle = effectiveBundle,
             executor = executor,
-            analyzerSurface = if (useHighSpeed) null else analyzerReader?.surface,
-            callback = sessionCallback
+            analyzerSurface = if (useHighSpeed || useMtkVendor) null else analyzerReader?.surface,
+            callback = sessionCallback,
+            sessionParametersRequest = mtkSessionParams
         )
+        if (useMtkVendor) {
+            activeVideoAttachAnalyzer = false
+        }
 
         try {
             if (useHighSpeed) {

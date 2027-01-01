@@ -399,7 +399,17 @@ object CameraCapabilitiesProbe {
     }
 
     const val MTK_KEY_HFPS_MAX_RESOLUTIONS = "com.mediatek.streamingfeature.hfpsMaxResolutions"
+    const val MTK_KEY_AVAILABLE_HFPS_MAX_RESOLUTIONS = "com.mediatek.streamingfeature.availableHfpsMaxResolutions"
+    const val MTK_KEY_AVAILABLE_HFPS_EIS_MAX_RESOLUTIONS = "com.mediatek.streamingfeature.availableHfpsEISMaxResolutions"
     const val MTK_KEY_HFPS_MODE = "com.mediatek.streamingfeature.hfpsMode"
+
+    /** Formats a MediaTek `[w, h, fps, w, h, fps, ...]` IntArray into `"1920x1080@60/3840x2160@60"`. */
+    fun formatMtkHfpsIntArray(values: IntArray?): String? {
+        if (values == null || values.size < 3) return null
+        val chunks = values.toList().chunked(3).filter { it.size == 3 && it[0] > 0 && it[1] > 0 && it[2] > 0 }
+        if (chunks.isEmpty()) return null
+        return chunks.joinToString("/") { "${it[0]}x${it[1]}@${it[2]}" }
+    }
 
     /**
      * Pure JVM-testable parser for MediaTek `hfpsMaxResolutions` vendor strings such as
@@ -434,7 +444,11 @@ object CameraCapabilitiesProbe {
     ): MtkVendorHighFpsProbeResult {
         val allNames = (availableSessionKeyNames + availableRequestKeyNames).distinct()
         val hasModeKey = allNames.any { it == MTK_KEY_HFPS_MODE }
-        val hasMaxResKey = allNames.any { it == MTK_KEY_HFPS_MAX_RESOLUTIONS }
+        val hasMaxResKey = allNames.any {
+            it == MTK_KEY_HFPS_MAX_RESOLUTIONS ||
+                it == MTK_KEY_AVAILABLE_HFPS_MAX_RESOLUTIONS ||
+                it == MTK_KEY_AVAILABLE_HFPS_EIS_MAX_RESOLUTIONS
+        }
         val parsed = parseMtkHfpsMaxResolutions(hfpsMaxResolutionsRaw)
         val has4k60Parsed = parsed.any { it.width >= 3840 && it.height >= 2160 && it.maxFps >= 60 }
         val vendor4k60 = has4k60Parsed || (hasModeKey && hasMaxResKey && hfpsMaxResolutionsRaw == null)
@@ -461,19 +475,34 @@ object CameraCapabilitiesProbe {
             chars.availableCaptureRequestKeys.map { it.name }
         }.getOrDefault(emptyList())
 
+        val candidateCharKeys = listOf(
+            MTK_KEY_AVAILABLE_HFPS_MAX_RESOLUTIONS,
+            MTK_KEY_HFPS_MAX_RESOLUTIONS,
+            MTK_KEY_AVAILABLE_HFPS_EIS_MAX_RESOLUTIONS
+        )
         val rawResString = runCatching {
             val allCharKeys = chars.keys
-            val matchingCharKey = allCharKeys.firstOrNull { it.name == MTK_KEY_HFPS_MAX_RESOLUTIONS }
-            @Suppress("UNCHECKED_CAST")
-            val typedKey = matchingCharKey as? CameraCharacteristics.Key<Any>
-            val value = if (typedKey != null) chars.get(typedKey) else null
-            when (value) {
-                is String -> value
-                is IntArray -> value.toList().chunked(3).joinToString("/") { c ->
-                    if (c.size == 3) "${c[0]}x${c[1]}@${c[2]}" else c.joinToString(",")
+            var resolved: String? = null
+            for (keyName in candidateCharKeys) {
+                // 1. Try key enumerated in chars.keys
+                val matchingCharKey = allCharKeys.firstOrNull { it.name == keyName }
+                @Suppress("UNCHECKED_CAST")
+                val fromEnumerated = (matchingCharKey as? CameraCharacteristics.Key<Any>)?.let { chars.get(it) }
+                // 2. Also query vendor key directly via CameraCharacteristics.Key (vendor keys often aren't in getKeys())
+                val value = fromEnumerated
+                    ?: runCatching { chars.get(CameraCharacteristics.Key(keyName, IntArray::class.java)) }.getOrNull()
+                    ?: runCatching { chars.get(CameraCharacteristics.Key(keyName, String::class.java)) }.getOrNull()
+                val formatted = when (value) {
+                    is String -> value.takeIf { it.isNotBlank() }
+                    is IntArray -> formatMtkHfpsIntArray(value)
+                    else -> value?.toString()?.takeIf { it.isNotBlank() }
                 }
-                else -> value?.toString()
+                if (formatted != null) {
+                    resolved = formatted
+                    break
+                }
             }
+            resolved
         }.getOrNull()
 
         return evaluateMtkVendorHighFps(sessionKeyNames, requestKeyNames, rawResString)

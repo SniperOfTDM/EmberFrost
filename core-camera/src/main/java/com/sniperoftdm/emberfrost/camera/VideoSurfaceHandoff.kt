@@ -153,7 +153,8 @@ object VideoCamera2SessionHelper {
         bundle: VideoSurfaceBundle,
         executor: Executor,
         callback: CameraCaptureSession.StateCallback,
-        analyzerSurface: Surface? = null
+        analyzerSurface: Surface? = null,
+        sessionParametersRequest: CaptureRequest? = null
     ): SessionConfiguration {
         val configs = mutableListOf<OutputConfiguration>()
         fun wrapSurface(surface: Surface, allowHlg: Boolean): OutputConfiguration = OutputConfiguration(surface).apply {
@@ -170,7 +171,11 @@ object VideoCamera2SessionHelper {
         if (analyzerSurface != null && bundle.proxyRecordSurface == null && bundle.sessionMode == VideoSessionMode.REGULAR) {
             configs.add(wrapSurface(analyzerSurface, allowHlg = false))
         }
-        return SessionConfiguration(bundle.sessionMode.camera2SessionType, configs, executor, callback)
+        return SessionConfiguration(bundle.sessionMode.camera2SessionType, configs, executor, callback).apply {
+            if (sessionParametersRequest != null) {
+                sessionParameters = sessionParametersRequest
+            }
+        }
     }
 
     fun buildVideoRepeatingRequestBuilder(

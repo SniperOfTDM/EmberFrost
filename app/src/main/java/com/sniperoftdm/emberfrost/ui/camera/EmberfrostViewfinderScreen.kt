@@ -3,7 +3,9 @@ package com.sniperoftdm.emberfrost.ui.camera
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.camera2.CameraCharacteristics
+import android.media.ThumbnailUtils
 import android.os.StatFs
+import android.util.Size
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
@@ -230,6 +232,7 @@ fun EmberfrostViewfinderScreen(
     var videoConfig by remember { mutableStateOf(ViewfinderFriendlyLabels.defaultSimpleVideoConfig()) }
     var audioConfig by remember { mutableStateOf(AudioCaptureConfig()) }
     var videoTransportState by remember { mutableStateOf(VideoRecordTransportState.IDLE) }
+    var isStartingVideo by remember { mutableStateOf(false) }
     var liveSmpteTimecode by remember { mutableStateOf("00:00:00:00") }
     var videoMarkerCount by remember { mutableIntStateOf(0) }
     var videoVfrWarning by remember { mutableStateOf(false) }
@@ -429,9 +432,16 @@ fun EmberfrostViewfinderScreen(
     }
 
     fun toggleVideoRecording() {
+        if (videoTransportState == VideoRecordTransportState.STOPPED) {
+            savedToastMessage = "Finalizing video…"
+            return
+        }
+        if (isStartingVideo) {
+            return
+        }
         if (videoTransportState == VideoRecordTransportState.RECORDING || videoTransportState == VideoRecordTransportState.PAUSED) {
             val markers = pauseResumeController.getMarkers()
-            val activeMs = pauseResumeController.stop()
+            val activeMs = pauseResumeController.activeDurationMs()
             val markersJson = pauseResumeController.exportMarkersMetadataJson()
             proAudioEngine.onPcmBlockCaptured = null
             proAudioEngine.stop()
@@ -446,12 +456,14 @@ fun EmberfrostViewfinderScreen(
                         }
                     )
                 }
+                pauseResumeController.stop()
                 videoTransportState = VideoRecordTransportState.IDLE
                 videoMarkerCount = 0
                 uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.NONE)
                 if (clipRes != null && clipRes.isValidOutput) {
                     videoVfrWarning = clipRes.vfrWarningDetected
                     var publishedToGallery = false
+                    var videoThumb: Bitmap? = null
                     withContext(Dispatchers.IO) {
                         videoVaultStore.registerClip(
                             VideoClipSidecarRecord(
@@ -479,6 +491,12 @@ fun EmberfrostViewfinderScreen(
                                 .publishVideoFile(sourceFile = clipRes.masterFile)
                             publishedToGallery = pub != null
                         }
+                        videoThumb = runCatching {
+                            ThumbnailUtils.createVideoThumbnail(clipRes.masterFile, Size(256, 256), null)
+                        }.getOrNull()
+                    }
+                    if (videoThumb != null) {
+                        lastThumbBitmap = videoThumb
                     }
                     val audioTag = if (clipRes.audioTrackIncluded) " + AAC" else " (No Audio)"
                     val tcTag = if (clipRes.tmcdPatched) " + TC" else ""
@@ -503,6 +521,7 @@ fun EmberfrostViewfinderScreen(
                 return
             }
 
+            isStartingVideo = true
             val clamped = VideoCapabilitiesProber.clampConfig(videoConfig, effectiveVideoCapabilities)
             if (clamped.wasClamped) {
                 videoConfig = clamped.config
@@ -520,7 +539,7 @@ fun EmberfrostViewfinderScreen(
             uiState = uiState.copy(activeSheet = ViewfinderSheetTarget.NONE, studioDrawerOpen = false)
 
             // Pre-start ProAudioCaptureEngine BEFORE configuring MediaCodec/Camera2 so we know the exact
-            // opened sample rate & channel count (handling 96kHz/Stereo fallbacks) and avoid the 450ms muxer race.
+            // opened sample rate & channel count (handling 96kHz/Stereo fallbacks) and avoid startup races.
             val preStartNs = System.nanoTime()
             proAudioEngine.onPcmBlockCaptured = null
             val audioStarted = if (wantsAudio && hasPermNow) {
@@ -542,7 +561,7 @@ fun EmberfrostViewfinderScreen(
                 config = safeCfg,
                 probedCodecs = probedVideoCodecs,
                 requiresHighSpeedSession = effectiveVideoCapabilities.requiresHighSpeedSession(safeCfg.resolution, safeCfg.fps),
-                enableMtkVendorHfps = probeVendorCapabilities && enableVendorHighFps && safeCfg.codec == VideoCodecOption.HEVC,
+                enableMtkVendorHfps = probeVendorCapabilities && enableVendorHighFps && safeCfg.codec == VideoCodecOption.HEVC && safeCfg.fps >= 60,
                 enableAudio = audioStarted,
                 audioSampleRateHz = effectiveSampleRate,
                 audioChannels = effectiveChannels,
@@ -559,6 +578,7 @@ fun EmberfrostViewfinderScreen(
                         }
                     }
                     scope.launch {
+                        isStartingVideo = false
                         videoTransportState = VideoRecordTransportState.RECORDING
                     }
                 },
@@ -566,6 +586,7 @@ fun EmberfrostViewfinderScreen(
                     proAudioEngine.onPcmBlockCaptured = null
                     proAudioEngine.stop()
                     scope.launch {
+                        isStartingVideo = false
                         videoTransportState = VideoRecordTransportState.IDLE
                         savedToastMessage = err
                     }

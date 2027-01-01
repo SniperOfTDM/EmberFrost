@@ -14,8 +14,8 @@ data class EmberfrostUserPrefs(
     val defaultExportFormat: ExportFormat = ExportFormat.JPEG_C2PA,
     val publishExportsToGallery: Boolean = true,
     val embedC2paIntegrityProof: Boolean = true,
-    val probeVendorCapabilities: Boolean = false,
-    val enableVendorHighFps: Boolean = false,
+    val probeVendorCapabilities: Boolean = true,
+    val enableVendorHighFps: Boolean = true,
     val rootSettings: RootTurboSettings = RootTurboSettings()
 )
 
@@ -42,8 +42,8 @@ class EmberfrostPreferencesStore(context: Context) {
             defaultExportFormat = format,
             publishExportsToGallery = prefs.getBoolean(KEY_PUBLISH_GALLERY, true),
             embedC2paIntegrityProof = prefs.getBoolean(KEY_EMBED_C2PA, true),
-            probeVendorCapabilities = prefs.getBoolean(KEY_PROBE_VENDOR_CAPS, false),
-            enableVendorHighFps = prefs.getBoolean(KEY_ENABLE_VENDOR_HFPS, false),
+            probeVendorCapabilities = prefs.getBoolean(KEY_PROBE_VENDOR_CAPS, true),
+            enableVendorHighFps = prefs.getBoolean(KEY_ENABLE_VENDOR_HFPS, true),
             rootSettings = RootTurboSettings(
                 masterOptInEnabled = prefs.getBoolean(KEY_ROOT_MASTER, false),
                 enableDdrFactoryPinningR1 = prefs.getBoolean(KEY_ROOT_DDR_R1, false),

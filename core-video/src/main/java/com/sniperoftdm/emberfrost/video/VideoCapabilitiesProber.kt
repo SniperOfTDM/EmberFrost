@@ -199,6 +199,7 @@ object VideoCapabilitiesProber {
             addAll(highSpeedStreams.map { it.copy(requiresHighSpeedSession = true) })
             addAll(camcorderStreams)
             if (vendor4k60Available && enableVendorHighFps && codec == VideoCodecOption.HEVC) {
+                add(SensorVideoStreamCapability(1920, 1080, 60, 16_666_667L, false, "mtk_vendor"))
                 add(SensorVideoStreamCapability(3840, 2160, 60, 16_666_667L, false, "mtk_vendor"))
             }
         }

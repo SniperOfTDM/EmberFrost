@@ -195,11 +195,13 @@ fun VideoClipVaultPanel(
                             .height(210.dp)
                             .clip(RoundedCornerShape(8.dp)),
                         factory = { ctx ->
+                            val initialUri = Uri.fromFile(clipFile)
                             VideoView(ctx).apply {
+                                tag = initialUri.toString()
                                 val controller = MediaController(ctx)
                                 controller.setAnchorView(this)
                                 setMediaController(controller)
-                                setVideoURI(Uri.fromFile(clipFile))
+                                setVideoURI(initialUri)
                                 setOnPreparedListener { mp ->
                                     mp.isLooping = false
                                     start()

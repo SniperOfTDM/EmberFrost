@@ -92,4 +92,49 @@ class Stage3VideoAudioPauseProxyTest {
         assertTrue(ladder96Stereo.any { it.sampleRateHz == 48_000 && it.channels == 2 && it.audioSource == android.media.MediaRecorder.AudioSource.CAMCORDER })
         assertTrue(ladder96Stereo.any { it.sampleRateHz == 48_000 && it.channels == 1 && it.audioSource == android.media.MediaRecorder.AudioSource.MIC })
     }
+
+    @Test
+    fun pauseResumeController_isPausedFalseDuringStoppedEosFlush() {
+        val ctrl = VideoPauseResumeController(fps = 60, dropFrame = false)
+        val t0 = 1_000_000_000L
+        ctrl.start(t0)
+        assertFalse(ctrl.isPaused)
+        assertTrue(ctrl.pause(t0 + 1_000_000_000L))
+        assertTrue(ctrl.isPaused)
+        assertTrue(ctrl.resume(t0 + 2_000_000_000L))
+        assertFalse(ctrl.isPaused)
+        ctrl.stop(t0 + 3_000_000_000L)
+        // STOPPED is the EOS drain phase — must NOT be treated as paused so buffered video frames flush!
+        assertFalse(ctrl.isPaused)
+    }
+
+    @Test
+    fun mtkAvailableHfpsIntArray_unlocks4k60And1080p60OnHevc() {
+        val formatted = com.sniperoftdm.emberfrost.camera.CameraCapabilitiesProbe.formatMtkHfpsIntArray(
+            intArrayOf(1920, 1080, 60, 3840, 2160, 60)
+        )
+        assertEquals("1920x1080@60/3840x2160@60", formatted)
+        val probe = com.sniperoftdm.emberfrost.camera.CameraCapabilitiesProbe.evaluateMtkVendorHighFps(
+            availableSessionKeyNames = listOf(com.sniperoftdm.emberfrost.camera.CameraCapabilitiesProbe.MTK_KEY_HFPS_MODE),
+            availableRequestKeyNames = listOf(com.sniperoftdm.emberfrost.camera.CameraCapabilitiesProbe.MTK_KEY_HFPS_MODE),
+            hfpsMaxResolutionsRaw = formatted
+        )
+        assertTrue(probe.vendor4k60Available)
+        val eff = VideoCapabilitiesProber.intersectCapabilities(
+            codec = VideoCodecOption.HEVC,
+            sensorStreams = listOf(
+                com.sniperoftdm.emberfrost.camera.SensorVideoStreamCapability(1920, 1080, 30),
+                com.sniperoftdm.emberfrost.camera.SensorVideoStreamCapability(3840, 2160, 30)
+            ),
+            codecMaxFpsByPreset = mapOf(
+                VideoResolutionPreset.FHD_1080P to 120,
+                VideoResolutionPreset.UHD_4K to 60
+            ),
+            vendor4k60Available = probe.vendor4k60Available,
+            enableVendorHighFps = true
+        )
+        assertEquals(60, eff.auditReport.effectiveMax.maxFps)
+        assertTrue(60 in eff.supportedFpsFor(VideoResolutionPreset.UHD_4K))
+        assertTrue(60 in eff.supportedFpsFor(VideoResolutionPreset.FHD_1080P))
+    }
 }

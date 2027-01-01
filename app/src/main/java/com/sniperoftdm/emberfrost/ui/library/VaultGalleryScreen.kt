@@ -79,6 +79,7 @@ import com.sniperoftdm.emberfrost.storage.vault.VaultIndexProgress
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.storage.vault.VaultSearchEngine
 import com.sniperoftdm.emberfrost.storage.vault.VaultSearchHit
+import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
 import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
 import com.sniperoftdm.emberfrost.ui.components.EmberfrostScreenHeader
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
@@ -113,7 +114,11 @@ fun VaultGalleryScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchBanner by remember { mutableStateOf<String?>(null) }
     var activeUtilityPanel by remember { mutableStateOf(VaultUtilityPanel.NONE) }
+    val vaultContext = LocalContext.current
     var showVideoVaultOnly by remember { mutableStateOf(false) }
+    val videoClipCount = remember(vaultContext, showVideoVaultOnly, entries.size) {
+        runCatching { VideoClipVaultStore(File(vaultContext.filesDir, "video_vault")).listClips().size }.getOrDefault(0)
+    }
 
     val hits = remember(entries, searchQuery, selectedCategory, selectedColor) {
         VaultSearchEngine.search(
@@ -215,7 +220,7 @@ fun VaultGalleryScreen(
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = "Videos",
+                        text = if (videoClipCount > 0) "Videos ($videoClipCount)" else "Videos",
                         color = if (showVideoVaultOnly) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,

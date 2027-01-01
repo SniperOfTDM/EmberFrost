@@ -40,6 +40,10 @@ class VideoPauseResumeController(
     val state: VideoRecordTransportState
         get() = transportState
 
+    /** True strictly while paused (never during STOPPED EOS flush). */
+    val isPaused: Boolean
+        get() = transportState == VideoRecordTransportState.PAUSED
+
     @Synchronized
     fun start(nowMonotonicNs: Long = System.nanoTime()) {
         startMonotonicNs = nowMonotonicNs

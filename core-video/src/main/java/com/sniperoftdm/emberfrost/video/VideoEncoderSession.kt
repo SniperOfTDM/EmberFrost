@@ -179,6 +179,24 @@ class VideoEncoderSession(
                 Log.w(TAG, "AAC encoder init failed, falling back to video-only: ${it.message}")
             }.getOrNull()
         }
+        val aEncFinal = aEnc
+        if (aEncFinal != null) {
+            // Prime AAC encoder with one 1024-frame silent block immediately so INFO_OUTPUT_FORMAT_CHANGED
+            // fires in ~5ms BEFORE Camera2 delivers video frame 0 (IDR keyframe), eliminating startup drops.
+            runCatching {
+                val ch = audioChannels.coerceIn(1, 2)
+                val inIdx = aEncFinal.dequeueInputBuffer(25_000L)
+                if (inIdx >= 0) {
+                    val buf = aEncFinal.getInputBuffer(inIdx)
+                    if (buf != null) {
+                        buf.clear()
+                        val bytes = minOf(1024 * ch * 2, buf.capacity())
+                        for (i in 0 until bytes) buf.put(0.toByte())
+                        aEncFinal.queueInputBuffer(inIdx, 0, bytes, 0L, 0)
+                    }
+                }
+            }
+        }
         audioExpected = (aEnc != null)
 
         outputFile.parentFile?.mkdirs()
@@ -340,23 +358,30 @@ class VideoEncoderSession(
                 }
                 outIdx >= 0 -> {
                     val buf = enc.getOutputBuffer(outIdx)
-                    if (!muxerStarted && videoTrackIndex >= 0 && videoFormatReadyAtMs > 0L) {
-                        val waitedMs = System.currentTimeMillis() - videoFormatReadyAtMs
-                        if (waitedMs > AUDIO_FORMAT_WAIT_TIMEOUT_MS) {
-                            synchronized(muxerLock) {
-                                tryStartMuxerLocked(mux, forceStartWithoutAudio = true)
+                    val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+
+                    // If video IDR frame 0 arrives right before audio format finishes priming,
+                    // wait briefly on muxerLock so we NEVER drop the initial IDR keyframe!
+                    if (!muxerStarted && !isCodecConfig && info.size > 0 && videoTrackIndex >= 0) {
+                        synchronized(muxerLock) {
+                            if (!muxerStarted && audioExpected) {
+                                runCatching { muxerLock.wait(250L) }
+                            }
+                            if (!muxerStarted && videoFormatReadyAtMs > 0L) {
+                                val waitedMs = System.currentTimeMillis() - videoFormatReadyAtMs
+                                if (waitedMs > AUDIO_FORMAT_WAIT_TIMEOUT_MS) {
+                                    tryStartMuxerLocked(mux, forceStartWithoutAudio = true)
+                                }
                             }
                         }
                     }
 
-                    val dropFrame = pauseResumeController.shouldDropIncomingFrame()
-                    val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    // Only drop video frames while actively PAUSED — NEVER during STOPPED EOS flush!
+                    val dropFrame = pauseResumeController.isPaused
                     if (!dropFrame && buf != null && info.size > 0 && !isCodecConfig && muxerStarted) {
-                        if (!sawFirstVideoKeyFrame) {
-                            if (isKeyFrame) {
-                                sawFirstVideoKeyFrame = true
-                            }
+                        if (!sawFirstVideoKeyFrame && isKeyFrame) {
+                            sawFirstVideoKeyFrame = true
                         }
                         if (sawFirstVideoKeyFrame) {
                             buf.position(info.offset)
