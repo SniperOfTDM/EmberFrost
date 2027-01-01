@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -45,6 +46,7 @@ import com.sniperoftdm.emberfrost.root.HardwareTelemetrySnapshot
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaDecision
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostSheetDragHandle
 import com.sniperoftdm.emberfrost.ui.components.FalseColorIreLegendBar
 import com.sniperoftdm.emberfrost.ui.components.LiveHistogramCanvas
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
@@ -89,41 +91,49 @@ fun StudioBottomDrawer(
     effectiveVideoCapabilities: EffectiveVideoCapabilities,
     modifier: Modifier = Modifier
 ) {
+    val drawerShape = RoundedCornerShape(24.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = 330.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(EmberfrostColors.SurfaceDark)
-            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
+            .heightIn(max = 340.dp)
+            .clip(drawerShape)
+            .background(EmberfrostColors.SheetFillBrush)
+            .border(0.75.dp, EmberfrostColors.CardRimBrush, drawerShape)
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Tab bar + Done
+        EmberfrostSheetDragHandle()
+        // Unified Segmented Tab Bar + Solid Done Pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.SurfaceDark)
+                    .border(0.75.dp, EmberfrostColors.BorderSubtle, CircleShape)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 StudioBottomDrawerTab.entries.forEach { tab ->
                     val active = tab == selectedTab
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                            .border(1.dp, if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
+                            .defaultMinSize(minHeight = 34.dp)
+                            .clip(CircleShape)
+                            .background(if (active) EmberfrostColors.EmberPrimary else Color.Transparent)
                             .semantics { contentDescription = "${tab.label} tab${if (active) ", selected" else ""}" }
                             .clickable(role = Role.Tab) { onSelectTab(tab) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = tab.label,
-                            color = if (active) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
+                            color = if (active) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -134,12 +144,13 @@ fun StudioBottomDrawer(
 
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(EmberfrostColors.SurfaceElevated)
+                    .defaultMinSize(minHeight = 34.dp)
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.SurfacePill)
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
                     .semantics { contentDescription = "Close Studio HUD drawer" }
                     .clickable(role = Role.Button, onClick = onCloseDrawer)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text("Done", color = EmberfrostColors.EmberPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)

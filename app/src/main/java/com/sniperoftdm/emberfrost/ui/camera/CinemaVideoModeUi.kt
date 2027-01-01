@@ -100,14 +100,14 @@ fun CinemaVideoOverlayHud(
     val isPaused = transportState == VideoRecordTransportState.PAUSED
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Red/Amber Cinema Tally Border while actively recording or paused
+        // Red/Amber Cinema Tally Border while actively recording or paused (matches 24dp viewport)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .border(
-                    width = 3.dp,
-                    color = if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn,
-                    shape = RoundedCornerShape(18.dp)
+                    width = 2.5.dp,
+                    color = (if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn).copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(24.dp)
                 )
         )
 
@@ -115,19 +115,19 @@ fun CinemaVideoOverlayHud(
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xCC06080D))
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.SurfaceGlass)
                     .border(
                         1.dp,
-                        if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn,
-                        RoundedCornerShape(10.dp)
+                        (if (isRec) EmberfrostColors.CrimsonClip else EmberfrostColors.AmberWarn).copy(alpha = 0.7f),
+                        CircleShape
                     )
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -200,34 +200,34 @@ fun CinemaVideoOverlayHud(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (hudDesc.showPauseAndMarker) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = if (isPaused) "RESUME" else "PAUSE",
-                            color = Color.Black,
+                            color = EmberfrostColors.TextOnAccent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .background(EmberfrostColors.AmberWarn)
                                 .semantics {
                                     contentDescription = if (isPaused) "Resume video recording" else "Pause video recording"
                                 }
                                 .clickable(role = Role.Button, onClick = onPauseResume)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                         )
                         Text(
                             text = "+ MARKER",
-                            color = Color.Black,
+                            color = EmberfrostColors.TextOnAccent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .background(EmberfrostColors.EmberPrimary)
                                 .semantics { contentDescription = "Add timeline marker" }
                                 .clickable(role = Role.Button, onClick = onAddMarker)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                         )
                     }
                 }
@@ -245,12 +245,12 @@ fun StereoAudioVuPpmMeterCard(
 ) {
     Column(
         modifier = modifier
-            .width(154.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xCC06080D))
-            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+            .width(164.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(EmberfrostColors.SurfaceGlass)
+            .border(0.75.dp, EmberfrostColors.CardRimBrush, RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

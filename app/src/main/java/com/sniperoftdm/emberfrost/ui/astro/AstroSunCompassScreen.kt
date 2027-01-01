@@ -65,6 +65,8 @@ import com.sniperoftdm.emberfrost.field.NoaaSolarCalculator
 import com.sniperoftdm.emberfrost.field.OfflineLocationPreset
 import com.sniperoftdm.emberfrost.field.SolarDayPlanner
 import com.sniperoftdm.emberfrost.field.SolarWindow
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostScreenHeader
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import java.time.Instant
 import java.time.LocalDate
@@ -153,71 +155,46 @@ fun AstroSunCompassScreen(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 20.dp)
     ) {
-        // Header Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(EmberfrostColors.SurfaceDark)
-                .border(1.dp, EmberfrostColors.HairlineBorder)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = EmberfrostColors.TextPrimary)
-                }
-                Column {
-                    Text(
-                        text = "N7 NOAA Sun Compass Radar",
-                        color = EmberfrostColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${selectedLocation.name} · %.2f°, %.2f°".format(
-                            selectedLocation.latitudeDeg,
-                            selectedLocation.longitudeDeg
-                        ),
-                        color = EmberfrostColors.TextMuted,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (followDeviceCompass) EmberfrostColors.FrostCyan.copy(alpha = 0.2f) else EmberfrostColors.SurfaceElevated)
-                    .border(1.dp, if (followDeviceCompass) EmberfrostColors.FrostCyan else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
-                    .clickable { followDeviceCompass = !followDeviceCompass }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (followDeviceCompass) Icons.Outlined.Explore else Icons.Outlined.MyLocation,
-                        contentDescription = "Compass Mode",
-                        tint = if (followDeviceCompass) EmberfrostColors.FrostCyan else EmberfrostColors.TextSecondary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (followDeviceCompass) "LIVE ${activeHeadingDeg.toInt()}°" else "NORTH UP",
-                        color = if (followDeviceCompass) EmberfrostColors.FrostCyan else EmberfrostColors.TextSecondary,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
+        // Clean Borderless Header Bar
+        EmberfrostScreenHeader(
+            title = "Sun Compass Radar",
+            subtitle = "${selectedLocation.name} · %.2f°, %.2f°".format(
+                selectedLocation.latitudeDeg,
+                selectedLocation.longitudeDeg
+            ),
+            onBack = onBack,
+            trailing = {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (followDeviceCompass) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
+                        .then(
+                            if (!followDeviceCompass) {
+                                Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                            } else Modifier
+                        )
+                        .clickable { followDeviceCompass = !followDeviceCompass }
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (followDeviceCompass) Icons.Outlined.Explore else Icons.Outlined.MyLocation,
+                            contentDescription = "Compass Mode",
+                            tint = if (followDeviceCompass) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (followDeviceCompass) "LIVE ${activeHeadingDeg.toInt()}°" else "NORTH UP",
+                            color = if (followDeviceCompass) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
-        }
+        )
 
         Spacer(Modifier.height(10.dp))
 
@@ -575,22 +552,13 @@ private fun WindowRow(label: String, window: SolarWindow?, utcOffsetHours: Int, 
 
 @Composable
 private fun AstroChip(label: String, active: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) EmberfrostColors.AmberWarn.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-            .border(1.dp, if (active) EmberfrostColors.AmberWarn else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (active) EmberfrostColors.AmberWarn else EmberfrostColors.TextSecondary,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-        )
-    }
+    EmberfrostCapsuleChip(
+        label = label,
+        selected = active,
+        accent = EmberfrostColors.AmberWarn,
+        minHeight = 34.dp,
+        onClick = onClick
+    )
 }
 
 private fun bandAccent(band: LightBand): Color = when (band) {

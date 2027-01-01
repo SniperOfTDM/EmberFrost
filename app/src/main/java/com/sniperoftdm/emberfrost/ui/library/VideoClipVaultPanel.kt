@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -45,6 +46,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipFilter
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipSidecarRecord
 import com.sniperoftdm.emberfrost.storage.vault.VideoClipVaultStore
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import java.io.File
 
@@ -379,17 +381,17 @@ fun VideoClipVaultPanel(
 
                         Text(
                             text = if (selected) "SEL" else "PICK",
-                            color = if (selected) Color.Black else EmberfrostColors.TextSecondary,
+                            color = if (selected) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+                                .clip(CircleShape)
+                                .background(if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfacePill)
                                 .clickable {
                                     selectedClipIds = if (selected) selectedClipIds - clip.clipId else selectedClipIds + clip.clipId
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -400,17 +402,11 @@ fun VideoClipVaultPanel(
 
 @Composable
 private fun VideoFilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        text = label,
-        color = if (selected) Color.Black else EmberfrostColors.TextSecondary,
-        fontSize = 10.sp,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
-            .border(1.dp, if (selected) EmberfrostColors.FrostCyan else EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp)
+    EmberfrostCapsuleChip(
+        label = label,
+        selected = selected,
+        accent = EmberfrostColors.FrostCyan,
+        minHeight = 34.dp,
+        onClick = onClick
     )
 }

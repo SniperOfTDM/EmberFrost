@@ -649,9 +649,10 @@ fun EmberfrostViewfinderScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(24.dp))
                 .background(Color.Black)
+                .border(0.75.dp, EmberfrostColors.CardRimBrush, RoundedCornerShape(24.dp))
                 .pointerInput(uiState) {
                     var cumulativeDragPx = 0f
                     detectVerticalDragGestures(
@@ -792,11 +793,11 @@ fun EmberfrostViewfinderScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xC806080D))
-                        .border(1.dp, EmberfrostColors.FrostCyan.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(12.dp)
+                        .clip(CircleShape)
+                        .background(EmberfrostColors.SurfaceGlass)
+                        .border(0.75.dp, EmberfrostColors.FrostCyan.copy(alpha = 0.65f), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = activeMergeChip,
@@ -813,11 +814,11 @@ fun EmberfrostViewfinderScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xC806080D))
-                        .border(1.dp, EmberfrostColors.CrimsonClip.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(12.dp)
+                        .clip(CircleShape)
+                        .background(EmberfrostColors.SurfaceGlass)
+                        .border(0.75.dp, EmberfrostColors.CrimsonClip.copy(alpha = 0.65f), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = telemetry.clippingStats.formatReadout(),
@@ -843,11 +844,11 @@ fun EmberfrostViewfinderScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 12.dp, start = 16.dp, end = 16.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xEE06080D))
-                        .border(1.dp, EmberfrostColors.EmeraldOk, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(top = 14.dp, start = 18.dp, end = 18.dp)
+                        .clip(CircleShape)
+                        .background(EmberfrostColors.SurfaceGlass)
+                        .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = msg,
@@ -888,9 +889,9 @@ fun EmberfrostViewfinderScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(EmberfrostColors.ObsidianBg)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Active adjustment or grouped sheet
             if (uiState.activeSheet != ViewfinderSheetTarget.NONE) {

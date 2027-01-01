@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -67,6 +68,9 @@ import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaGuard
 import com.sniperoftdm.emberfrost.storage.packet.StorageQuotaStatus
 import com.sniperoftdm.emberfrost.ui.EmberfrostUserPrefs
 import com.sniperoftdm.emberfrost.ui.camera.ViewfinderFriendlyLabels
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostFilledCard
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostScreenHeader
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import com.sniperoftdm.emberfrost.video.VideoCapabilitiesProber
 import com.sniperoftdm.emberfrost.video.VideoCodecOption
@@ -118,57 +122,28 @@ fun SettingsAndLabScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(EmberfrostColors.SurfaceDark)
-                .border(1.dp, EmberfrostColors.HairlineBorder)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = EmberfrostColors.TextPrimary)
-            }
-            Column {
-                Text("EmberFrost Settings & Lab", color = EmberfrostColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "v${BuildConfig.VERSION_NAME} · 100% Offline · Zero Generative Fill",
-                    color = EmberfrostColors.TextMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-        }
+        // Borderless Header
+        EmberfrostScreenHeader(
+            title = "Settings & Lab",
+            subtitle = "v${BuildConfig.VERSION_NAME} · 100% Offline · Zero Generative Fill",
+            onBack = onBack
+        )
 
-        // Section Tabs (FlowRow prevents horizontal clipping on narrow displays)
+        // Section Tabs (Filled capsule pills; FlowRow prevents horizontal clipping on narrow displays)
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(EmberfrostColors.SurfaceDark)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .background(EmberfrostColors.ObsidianBg)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SettingsSectionTab.entries.forEach { tab ->
-                val active = activeTab == tab
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                        .border(1.dp, if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
-                        .clickable { activeTab = tab }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = tab.label,
-                        color = if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                    )
-                }
+                EmberfrostCapsuleChip(
+                    label = tab.label,
+                    selected = activeTab == tab,
+                    minHeight = 36.dp
+                ) { activeTab = tab }
             }
         }
 
@@ -717,16 +692,13 @@ fun SettingsAndLabScreen(
 
 @Composable
 private fun SettingsCard(title: String, content: @Composable () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(EmberfrostColors.SurfaceDark)
-            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    EmberfrostFilledCard(
+        cornerRadius = 20.dp,
+        contentPaddingHorizontal = 16.dp,
+        contentPaddingVertical = 14.dp,
+        contentSpacing = 10.dp
     ) {
-        Text(title, color = EmberfrostColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = EmberfrostColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         content()
     }
 }
@@ -749,7 +721,7 @@ private fun SettingSwitchRow(
                 title,
                 color = if (enabled) EmberfrostColors.TextPrimary else EmberfrostColors.TextMuted,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold
             )
             Text(subtitle, color = EmberfrostColors.TextMuted, fontSize = 10.sp)
         }
@@ -761,10 +733,10 @@ private fun SettingSwitchRow(
 private fun DiagnosticMetricChip(label: String, value: String, accent: Color) {
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(EmberfrostColors.SurfaceElevated)
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(EmberfrostColors.SurfacePill)
+            .border(0.75.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(label, color = EmberfrostColors.TextMuted, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
         Text(value, color = accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)

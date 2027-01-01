@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -99,19 +100,23 @@ private fun VideoSummaryChip(
     Box(
         modifier = Modifier
             .defaultMinSize(minHeight = 38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-            .border(1.dp, if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
+            .clip(CircleShape)
+            .background(if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+            .then(
+                if (!selected) {
+                    Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                } else Modifier
+            )
             .semantics { contentDescription = contentDesc }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 13.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
+            color = if (selected) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
             fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
         )
     }

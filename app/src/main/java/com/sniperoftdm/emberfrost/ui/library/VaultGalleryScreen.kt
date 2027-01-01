@@ -79,6 +79,8 @@ import com.sniperoftdm.emberfrost.storage.vault.VaultIndexProgress
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.storage.vault.VaultSearchEngine
 import com.sniperoftdm.emberfrost.storage.vault.VaultSearchHit
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostScreenHeader
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -140,39 +142,12 @@ fun VaultGalleryScreen(
             .navigationBarsPadding()
             .padding(top = 6.dp)
     ) {
-        // Header Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBackToCamera) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Back to Camera",
-                        tint = EmberfrostColors.TextPrimary
-                    )
-                }
-                Column {
-                    Text(
-                        text = "EmberFrost Vault",
-                        color = EmberfrostColors.TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${hits.size} of ${entries.size} offline indexed · OKLab + NOAA",
-                        color = EmberfrostColors.TextMuted,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        // Clean Borderless Header
+        EmberfrostScreenHeader(
+            title = "EmberFrost Vault",
+            subtitle = "${hits.size} of ${entries.size} offline indexed · OKLab + NOAA",
+            onBack = onBackToCamera,
+            trailing = {
                 if (selectedIds.isNotEmpty()) {
                     Text(
                         text = "${selectedIds.size} sel",
@@ -185,47 +160,69 @@ fun VaultGalleryScreen(
                         Icon(Icons.Outlined.Close, contentDescription = "Clear Selection", tint = EmberfrostColors.TextSecondary)
                     }
                 } else {
-                    IconButton(onClick = onTriggerRescan) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Rescan Library", tint = EmberfrostColors.FrostCyan)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(EmberfrostColors.SurfaceElevated)
+                            .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                            .clickable(onClick = onTriggerRescan),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Rescan Library", tint = EmberfrostColors.FrostCyan, modifier = Modifier.size(20.dp))
                     }
                 }
             }
-        }
+        )
 
-        // Photo vs Video Mode Filter Pill + Pro Vault Utility Bar
+        // Unified Photos | Videos Segmented Pill + Utility Pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Photos",
-                color = if (!showVideoVaultOnly) Color.Black else EmberfrostColors.EmberPrimary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (!showVideoVaultOnly) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
-                    .border(1.dp, EmberfrostColors.EmberPrimary, RoundedCornerShape(8.dp))
-                    .clickable { showVideoVaultOnly = false }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-            Text(
-                text = "Videos",
-                color = if (showVideoVaultOnly) Color.Black else EmberfrostColors.EmberPrimary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (showVideoVaultOnly) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
-                    .border(1.dp, EmberfrostColors.EmberPrimary, RoundedCornerShape(8.dp))
-                    .clickable { showVideoVaultOnly = true }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            )
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.SurfaceDark)
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (!showVideoVaultOnly) EmberfrostColors.EmberPrimary else Color.Transparent)
+                        .clickable { showVideoVaultOnly = false }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "Photos",
+                        color = if (!showVideoVaultOnly) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (showVideoVaultOnly) EmberfrostColors.EmberPrimary else Color.Transparent)
+                        .clickable { showVideoVaultOnly = true }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "Videos",
+                        color = if (showVideoVaultOnly) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             listOf(
                 VaultUtilityPanel.ALBUMS to "Albums",
                 VaultUtilityPanel.DUPLICATES to "Duplicates",
@@ -234,19 +231,14 @@ fun VaultGalleryScreen(
                 VaultUtilityPanel.SLIDESHOW_360 to "360° / Slide"
             ).forEach { (panel, label) ->
                 val active = activeUtilityPanel == panel
-                Text(
-                    text = label,
-                    color = if (active) Color.Black else EmberfrostColors.FrostCyan,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
-                        .border(1.dp, if (active) EmberfrostColors.FrostCyan else EmberfrostColors.HairlineBorder, RoundedCornerShape(8.dp))
-                        .clickable { activeUtilityPanel = if (active) VaultUtilityPanel.NONE else panel }
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
-                )
+                EmberfrostCapsuleChip(
+                    label = label,
+                    selected = active,
+                    accent = EmberfrostColors.FrostCyan,
+                    minHeight = 36.dp
+                ) {
+                    activeUtilityPanel = if (active) VaultUtilityPanel.NONE else panel
+                }
             }
         }
 

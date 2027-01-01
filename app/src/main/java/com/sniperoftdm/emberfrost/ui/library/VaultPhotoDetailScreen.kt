@@ -76,6 +76,7 @@ import com.sniperoftdm.emberfrost.storage.vault.SmartBookmarkCategory
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
 import com.sniperoftdm.emberfrost.ui.camera.ViewfinderFriendlyLabels
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostScreenHeader
 import com.sniperoftdm.emberfrost.ui.components.SplitCurtainHandleOverlay
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
@@ -177,52 +178,44 @@ fun VaultPhotoDetailScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Action Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xD906080D))
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = EmberfrostColors.TextPrimary)
-                }
-                Column {
-                    Text(
-                        text = entry.displayName,
-                        color = EmberfrostColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "${entry.widthPx}×${entry.heightPx} · ${entry.captureModeTag ?: entry.source.name}",
-                        color = EmberfrostColors.TextMuted,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
-            Row {
-                IconButton(onClick = { compareEnabled = !compareEnabled }) {
+        // Clean Borderless Top Action Bar
+        EmberfrostScreenHeader(
+            title = entry.displayName,
+            subtitle = "${entry.widthPx}×${entry.heightPx} · ${entry.captureModeTag ?: entry.source.name}",
+            onBack = onBack,
+            trailing = {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (compareEnabled) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+                        .clickable { compareEnabled = !compareEnabled },
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         Icons.Outlined.Compare,
                         contentDescription = "Before After Curtain",
-                        tint = if (compareEnabled) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary
+                        tint = if (compareEnabled) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
-                IconButton(onClick = { onToggleFavorite(entry.id) }) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (isFav) EmberfrostColors.EmberSoftFill else EmberfrostColors.SurfaceElevated)
+                        .clickable { onToggleFavorite(entry.id) },
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         if (isFav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "Favorite",
-                        tint = if (isFav) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary
+                        tint = if (isFav) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
-        }
+        )
 
         // Main Pinch-to-Zoom + Before/After Split Curtain Canvas
         Box(

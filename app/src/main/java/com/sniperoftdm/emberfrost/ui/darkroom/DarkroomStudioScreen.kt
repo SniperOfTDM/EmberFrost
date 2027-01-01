@@ -96,6 +96,7 @@ import com.sniperoftdm.emberfrost.storage.editor.ScenePacketRecipeStore
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
 import com.sniperoftdm.emberfrost.storage.vault.VaultMediaEntry
 import com.sniperoftdm.emberfrost.ui.camera.QuickLookLutFactory
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostSheetDragHandle
 import com.sniperoftdm.emberfrost.ui.components.SplitCurtainHandleOverlay
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import kotlinx.coroutines.Dispatchers
@@ -255,24 +256,34 @@ fun DarkroomStudioScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Darkroom Command Bar
+        // Top Darkroom Command Bar (borderless sleek header with filled pill actions)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(EmberfrostColors.SurfaceDark)
-                .border(1.dp, EmberfrostColors.HairlineBorder)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .background(EmberfrostColors.ObsidianBg)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = EmberfrostColors.TextPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(EmberfrostColors.SurfaceElevated)
+                        .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = EmberfrostColors.TextPrimary, modifier = Modifier.size(19.dp))
                 }
                 IconButton(
                     enabled = historyRev >= 0 && history.canUndo,
                     onClick = { recipe = history.undo(); historyRev++ },
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Outlined.Undo,
@@ -283,7 +294,7 @@ fun DarkroomStudioScreen(
                 IconButton(
                     enabled = historyRev >= 0 && history.canRedo,
                     onClick = { recipe = history.redo(); historyRev++ },
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Outlined.Redo,
@@ -293,31 +304,34 @@ fun DarkroomStudioScreen(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 // Q6-C Hybrid Toggle: Tool Dock Preview <-> Visual Linear-to-AgX Node Graph
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (showNodeGraph) EmberfrostColors.FrostCyan.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                        .border(
-                            1.dp,
-                            if (showNodeGraph) EmberfrostColors.FrostCyan else EmberfrostColors.HairlineBorder,
-                            RoundedCornerShape(8.dp)
+                        .clip(CircleShape)
+                        .background(if (showNodeGraph) EmberfrostColors.FrostCyan else EmberfrostColors.SurfaceElevated)
+                        .then(
+                            if (!showNodeGraph) {
+                                Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                            } else Modifier
                         )
                         .clickable { showNodeGraph = !showNodeGraph }
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             if (showNodeGraph) Icons.Outlined.Tune else Icons.Outlined.AccountTree,
                             contentDescription = "Toggle Node Graph",
-                            tint = if (showNodeGraph) EmberfrostColors.FrostCyan else EmberfrostColors.TextSecondary,
+                            tint = if (showNodeGraph) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (showNodeGraph) "Preview" else "Graph",
-                            color = if (showNodeGraph) EmberfrostColors.FrostCyan else EmberfrostColors.TextPrimary,
+                            color = if (showNodeGraph) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
@@ -354,10 +368,10 @@ fun DarkroomStudioScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(EmberfrostColors.EmberPrimary)
                         .clickable { showExportSheet = !showExportSheet }
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Download, contentDescription = "Export", tint = Color.Black, modifier = Modifier.size(14.dp))
@@ -504,13 +518,17 @@ fun DarkroomStudioScreen(
                 onExportedMessage = { statusBanner = it }
             )
         } else {
+            val dockShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(272.dp)
-                    .background(EmberfrostColors.SurfaceDark)
-                    .border(1.dp, EmberfrostColors.HairlineBorder)
+                    .height(282.dp)
+                    .clip(dockShape)
+                    .background(EmberfrostColors.SheetFillBrush)
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, dockShape)
+                    .padding(top = 8.dp)
             ) {
+                EmberfrostSheetDragHandle(modifier = Modifier.padding(bottom = 4.dp))
                 // Active Tab Controls
                 Box(
                     modifier = Modifier
@@ -552,31 +570,36 @@ fun DarkroomStudioScreen(
                     }
                 }
 
-                // Bottom 7-Tab Scrollable Dock Strip
+                // Bottom 7-Tab Scrollable Filled Capsule Dock Strip
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(EmberfrostColors.BorderSubtle)
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(EmberfrostColors.ObsidianBg)
-                        .border(1.dp, EmberfrostColors.HairlineBorder)
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     DarkroomTab.entries.forEach { tab ->
                         val active = activeTab == tab
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.2f) else Color.Transparent)
+                                .clip(CircleShape)
+                                .background(if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
                                 .clickable { activeTab = tab }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .padding(horizontal = 13.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = tab.label,
-                                color = if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary,
+                                color = if (active) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
                             )
                         }
                     }

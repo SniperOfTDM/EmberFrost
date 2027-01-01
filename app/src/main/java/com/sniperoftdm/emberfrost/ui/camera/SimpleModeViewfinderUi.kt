@@ -65,6 +65,8 @@ import com.sniperoftdm.emberfrost.camera.VideoExposureControlState
 import com.sniperoftdm.emberfrost.camera.VideoStabilizationMode
 import com.sniperoftdm.emberfrost.gl.AnamorphicDesqueeze
 import com.sniperoftdm.emberfrost.storage.export.ExportFormat
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostCapsuleChip
+import com.sniperoftdm.emberfrost.ui.components.EmberfrostSheetDragHandle
 import com.sniperoftdm.emberfrost.ui.theme.EmberfrostColors
 import com.sniperoftdm.emberfrost.video.BitratePreset
 import com.sniperoftdm.emberfrost.video.EffectiveVideoCapabilities
@@ -90,18 +92,22 @@ fun SimpleModeTopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(EmberfrostColors.ObsidianBg)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         val modeLabel = if (hasManualOverride) "MANUAL" else "AUTO"
         val modeAccent = if (hasManualOverride) EmberfrostColors.EmberPrimary else EmberfrostColors.FrostCyan
-        Box(
+        Row(
             modifier = Modifier
-                .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(modeAccent.copy(alpha = 0.16f))
-                .border(1.dp, modeAccent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                .defaultMinSize(minWidth = 82.dp, minHeight = 44.dp)
+                .clip(CircleShape)
+                .background(if (hasManualOverride) modeAccent else EmberfrostColors.SurfaceElevated)
+                .then(
+                    if (!hasManualOverride) {
+                        Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                    } else Modifier
+                )
                 .semantics {
                     contentDescription = if (hasManualOverride) {
                         "Manual overrides active, tap to open Studio Mode"
@@ -111,46 +117,66 @@ fun SimpleModeTopBar(
                 }
                 .clickable(role = Role.Button, onClick = onTapAutoPill)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (hasManualOverride) EmberfrostColors.TextOnAccent else modeAccent)
+            )
             Text(
                 text = modeLabel,
-                color = modeAccent,
-                fontSize = 12.sp,
+                color = if (hasManualOverride) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
         }
 
-        Box(
+        Row(
             modifier = Modifier
-                .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .defaultMinSize(minWidth = 76.dp, minHeight = 44.dp)
+                .clip(CircleShape)
                 .background(EmberfrostColors.SurfaceElevated)
-                .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(12.dp))
+                .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
                 .semantics { contentDescription = "Active lens $lensLabel, tap to choose lens" }
                 .clickable(role = Role.Button, onClick = onTapLensPill)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "Lens $lensLabel",
+                text = lensLabel,
                 color = EmberfrostColors.TextPrimary,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
+            )
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = EmberfrostColors.TextMuted,
+                modifier = Modifier.size(15.dp)
             )
         }
 
-        IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier.size(48.dp)
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(EmberfrostColors.SurfaceElevated)
+                .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                .semantics { contentDescription = "Camera settings" }
+                .clickable(role = Role.Button, onClick = onOpenSettings),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Outlined.Settings,
-                contentDescription = "Camera settings",
+                contentDescription = null,
                 tint = EmberfrostColors.TextPrimary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -184,29 +210,29 @@ fun SimpleModeThumbZoneControls(
         ) {
             Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .defaultMinSize(minHeight = 42.dp)
+                    .clip(CircleShape)
                     .background(
                         if (activeSheet == ViewfinderSheetTarget.SIMPLE_VIDEO) {
-                            EmberfrostColors.EmberPrimary.copy(alpha = 0.22f)
+                            EmberfrostColors.EmberPrimary
                         } else EmberfrostColors.SurfaceElevated
                     )
-                    .border(
-                        1.dp,
-                        if (activeSheet == ViewfinderSheetTarget.SIMPLE_VIDEO) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder,
-                        RoundedCornerShape(14.dp)
+                    .then(
+                        if (activeSheet != ViewfinderSheetTarget.SIMPLE_VIDEO) {
+                            Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                        } else Modifier
                     )
                     .semantics { contentDescription = "Video format summary $summary, tap to adjust" }
                     .clickable(role = Role.Button, onClick = onTapVideoSummary)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = summary,
-                    color = EmberfrostColors.TextPrimary,
+                    color = if (activeSheet == ViewfinderSheetTarget.SIMPLE_VIDEO) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -214,7 +240,7 @@ fun SimpleModeThumbZoneControls(
                 Icon(
                     imageVector = Icons.Outlined.ExpandMore,
                     contentDescription = null,
-                    tint = EmberfrostColors.TextSecondary,
+                    tint = if (activeSheet == ViewfinderSheetTarget.SIMPLE_VIDEO) EmberfrostColors.TextOnAccent else EmberfrostColors.TextMuted,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -274,36 +300,36 @@ private fun SimpleThumbPill(
 ) {
     Row(
         modifier = Modifier
-            .defaultMinSize(minWidth = 88.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) EmberfrostColors.EmberPrimary.copy(alpha = 0.20f) else EmberfrostColors.SurfaceElevated)
-            .border(
-                1.dp,
-                if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder,
-                RoundedCornerShape(12.dp)
+            .defaultMinSize(minWidth = 88.dp, minHeight = 42.dp)
+            .clip(CircleShape)
+            .background(if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+            .then(
+                if (!active) {
+                    Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                } else Modifier
             )
             .semantics { contentDescription = contentDesc }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 13.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = stateTag,
-            color = if (active) Color.Black else EmberfrostColors.TextSecondary,
+            color = if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.TextMuted,
             fontSize = 9.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(if (active) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceDark)
-                .padding(horizontal = 4.dp, vertical = 1.dp)
+                .clip(CircleShape)
+                .background(if (active) EmberfrostColors.TextOnAccent else EmberfrostColors.SurfaceDark)
+                .padding(horizontal = 5.dp, vertical = 1.dp)
         )
         Text(
             text = label,
-            color = if (active) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
+            color = if (active) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
             maxLines = 1
         )
@@ -311,7 +337,8 @@ private fun SimpleThumbPill(
 }
 
 /**
- * Hardware-only lens picker strip (renders ONLY physical back lenses detected on the device).
+ * Hardware-only lens picker capsule (unified Leica/iPhone-style pill track containing
+ * ONLY physical back lenses detected on the device).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -326,43 +353,47 @@ fun HardwareLensPickerStrip(
     }
     if (backHardwareLenses.isEmpty()) return
 
-    FlowRow(
+    Box(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        contentAlignment = Alignment.Center
     ) {
-        backHardwareLenses.forEach { lens ->
-            val selected = lens.cameraId == activeLensId
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.24f) else EmberfrostColors.SurfaceElevated)
-                    .border(
-                        1.dp,
-                        if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder,
-                        CircleShape
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(EmberfrostColors.SurfaceDark)
+                .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            backHardwareLenses.forEach { lens ->
+                val selected = lens.cameraId == activeLensId
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 42.dp, minHeight = 36.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) EmberfrostColors.EmberPrimary else Color.Transparent)
+                        .semantics { contentDescription = "Switch to ${lens.zoomLabel} hardware lens" }
+                        .clickable(role = Role.Button) { onSelectLens(lens) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = lens.zoomLabel,
+                        color = if (selected) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace
                     )
-                    .semantics { contentDescription = "Switch to ${lens.zoomLabel} hardware lens" }
-                    .clickable(role = Role.Button) { onSelectLens(lens) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = lens.zoomLabel,
-                    color = if (selected) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace
-                )
+                }
             }
         }
     }
 }
 
 /**
- * Three-family mode carousel: Photo · Video · Studio.
- * Tapping an active family chevron opens its sub-mode sheet; never clips off-screen.
+ * Three-family unified segmented mode bar: Photo · Video · Studio.
+ * Tapping an active family opens its sub-mode sheet; clean filled capsule inside a shared track.
  */
 @Composable
 fun ModeFamilyCarousel(
@@ -371,72 +402,84 @@ fun ModeFamilyCarousel(
     onOpenSubModeSheet: (CaptureModeFamily) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Box(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
+        contentAlignment = Alignment.Center
     ) {
-        CaptureModeFamily.entries.forEach { family ->
-            val active = uiState.activeFamily == family
-            val badge = uiState.subBadgeFor(family)
-            val accent = when (family) {
-                CaptureModeFamily.VIDEO -> EmberfrostColors.CrimsonClip
-                CaptureModeFamily.STUDIO -> EmberfrostColors.FrostCyan
-                CaptureModeFamily.PHOTO -> EmberfrostColors.EmberPrimary
-            }
-            Column(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 86.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (active) accent.copy(alpha = 0.18f) else Color.Transparent)
-                    .border(
-                        width = if (active) 1.dp else 0.dp,
-                        color = if (active) accent.copy(alpha = 0.65f) else Color.Transparent,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .semantics {
-                        contentDescription = if (badge != null) {
-                            "${family.label} mode, $badge selected"
-                        } else {
-                            "${family.label} mode"
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(EmberfrostColors.SurfaceDark)
+                .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CaptureModeFamily.entries.forEach { family ->
+                val active = uiState.activeFamily == family
+                val badge = uiState.subBadgeFor(family)
+                val accent = when (family) {
+                    CaptureModeFamily.VIDEO -> EmberfrostColors.CrimsonClip
+                    CaptureModeFamily.STUDIO -> EmberfrostColors.FrostCyan
+                    CaptureModeFamily.PHOTO -> EmberfrostColors.EmberPrimary
+                }
+                Column(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 88.dp, minHeight = 42.dp)
+                        .clip(CircleShape)
+                        .background(if (active) EmberfrostColors.SurfacePill else Color.Transparent)
+                        .semantics {
+                            contentDescription = if (badge != null) {
+                                "${family.label} mode, $badge selected"
+                            } else {
+                                "${family.label} mode"
+                            }
+                        }
+                        .clickable(role = Role.Tab) {
+                            if (active) onOpenSubModeSheet(family) else onSelectFamily(family)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                        Text(
+                            text = family.label,
+                            color = if (active) EmberfrostColors.TextPrimary else EmberfrostColors.TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (active) {
+                            Icon(
+                                imageVector = Icons.Outlined.ExpandMore,
+                                contentDescription = "Choose ${family.label} sub-mode",
+                                tint = accent,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
                     }
-                    .clickable(role = Role.Tab) {
-                        if (active) onOpenSubModeSheet(family) else onSelectFamily(family)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = family.label,
-                        color = if (active) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    if (active) {
-                        Icon(
-                            imageVector = Icons.Outlined.ExpandMore,
-                            contentDescription = "Choose ${family.label} sub-mode",
-                            tint = accent,
-                            modifier = Modifier.size(14.dp)
+                    if (badge != null) {
+                        Text(
+                            text = badge,
+                            color = accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
                         )
                     }
-                }
-                if (badge != null) {
-                    Text(
-                        text = badge,
-                        color = accent,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1
-                    )
                 }
             }
         }
@@ -475,13 +518,13 @@ fun ViewfinderShutterActionRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Gallery Thumbnail (>= 48dp touch target)
+        // Gallery Thumbnail (squircle filled preview with floating pill counter)
         Box(
             modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .size(56.dp)
+                .clip(RoundedCornerShape(18.dp))
                 .background(EmberfrostColors.SurfaceElevated)
-                .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
+                .border(0.75.dp, EmberfrostColors.CardRimBrush, RoundedCornerShape(18.dp))
                 .semantics { contentDescription = "Open Gallery Vault, $vaultCount items" }
                 .clickable(role = Role.Button, onClick = onOpenVault),
             contentAlignment = Alignment.Center
@@ -496,10 +539,12 @@ fun ViewfinderShutterActionRow(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .background(Color(0xCC06080D))
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD9050609))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
-                    Text("$vaultCount", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = Color.White)
+                    Text("$vaultCount", fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = Color.White)
                 }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -512,6 +557,7 @@ fun ViewfinderShutterActionRow(
                     Text(
                         text = "$vaultCount",
                         fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
                         color = EmberfrostColors.TextSecondary
                     )
@@ -519,10 +565,10 @@ fun ViewfinderShutterActionRow(
             }
         }
 
-        // Large Shutter / Video Record Circle (long-press opens Format sheet)
+        // Large Machined Shutter / Video Record Ring (long-press opens Format sheet)
         Box(
             modifier = Modifier
-                .size(76.dp)
+                .size(80.dp)
                 .semantics {
                     contentDescription = when {
                         isVideoRecorderActive && isRecordingActive -> "Stop video recording"
@@ -538,13 +584,19 @@ fun ViewfinderShutterActionRow(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val ringAccent = if (isVideoRecorderActive) EmberfrostColors.CrimsonClip else Color.White
                 drawCircle(
-                    color = (if (isVideoRecorderActive) EmberfrostColors.CrimsonClip else EmberfrostColors.EmberPrimary).copy(alpha = 0.35f),
+                    color = EmberfrostColors.SurfaceDark,
+                    radius = size.minDimension / 2f
+                )
+                drawCircle(
+                    color = ringAccent.copy(alpha = 0.25f),
+                    radius = size.minDimension / 2f - 2.dp.toPx(),
                     style = Stroke(width = 3.5.dp.toPx())
                 )
                 if (burstProgressFraction != null) {
                     drawArc(
-                        color = EmberfrostColors.FrostCyan,
+                        color = EmberfrostColors.EmberPrimary,
                         startAngle = -90f,
                         sweepAngle = burstProgressFraction * 360f,
                         useCenter = false,
@@ -552,15 +604,16 @@ fun ViewfinderShutterActionRow(
                     )
                 } else {
                     drawCircle(
-                        color = if (isVideoRecorderActive) EmberfrostColors.CrimsonClip else EmberfrostColors.EmberPrimary,
+                        color = ringAccent,
+                        radius = size.minDimension / 2f - 2.dp.toPx(),
                         style = Stroke(width = 3.dp.toPx())
                     )
                 }
             }
             Box(
                 modifier = Modifier
-                    .size(if (isRecordingActive) 34.dp else 58.dp)
-                    .clip(if (isRecordingActive) RoundedCornerShape(8.dp) else CircleShape)
+                    .size(if (isRecordingActive) 32.dp else 62.dp)
+                    .clip(if (isRecordingActive) RoundedCornerShape(10.dp) else CircleShape)
                     .background(
                         when {
                             isVideoRecorderActive -> EmberfrostColors.CrimsonClip
@@ -573,23 +626,23 @@ fun ViewfinderShutterActionRow(
                 if (!isVideoRecorderActive && selfTimer != SelfTimerMode.OFF) {
                     Text(
                         text = selfTimer.label,
-                        color = Color.Black,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = EmberfrostColors.TextOnAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         fontFamily = FontFamily.Monospace
                     )
                 }
             }
         }
 
-        // Right Action: Flip Camera in Simple Mode, Look DNA strip toggle in Studio Mode
+        // Right Action: Circular Filled Flip Camera in Simple Mode, Look DNA toggle in Studio Mode
         if (isSimpleMode) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(56.dp)
+                    .clip(CircleShape)
                     .background(EmberfrostColors.SurfaceElevated)
-                    .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
                     .semantics { contentDescription = "Switch front and back camera" }
                     .clickable(enabled = canFlipCamera, role = Role.Button, onClick = onFlipCamera),
                 contentAlignment = Alignment.Center
@@ -604,13 +657,13 @@ fun ViewfinderShutterActionRow(
         } else {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (showLookStrip) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                    .border(
-                        1.dp,
-                        if (showLookStrip) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder,
-                        RoundedCornerShape(14.dp)
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(if (showLookStrip) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+                    .then(
+                        if (!showLookStrip) {
+                            Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                        } else Modifier
                     )
                     .semantics { contentDescription = "Toggle Look LUT presets" }
                     .clickable(role = Role.Button, onClick = onToggleLookStrip),
@@ -620,14 +673,15 @@ fun ViewfinderShutterActionRow(
                     Icon(
                         if (showLookStrip) Icons.Outlined.Tune else Icons.Outlined.AutoAwesome,
                         contentDescription = null,
-                        tint = if (showLookStrip) EmberfrostColors.EmberPrimary else EmberfrostColors.TextPrimary,
+                        tint = if (showLookStrip) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
                         text = "LOOK",
                         fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
-                        color = EmberfrostColors.TextSecondary
+                        color = if (showLookStrip) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary
                     )
                 }
             }
@@ -775,25 +829,36 @@ fun CaptureFormatSelectorSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.18f) else EmberfrostColors.SurfaceElevated)
-                        .border(1.dp, if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 52.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) EmberfrostColors.EmberPrimary.copy(alpha = 0.16f) else EmberfrostColors.SurfaceElevated)
+                        .border(
+                            width = if (selected) 1.25.dp else 0.75.dp,
+                            color = if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.BorderSubtle,
+                            shape = RoundedCornerShape(16.dp)
+                        )
                         .semantics { contentDescription = "${fmt.displayName}: ${fmt.subtitle}" }
                         .clickable(role = Role.RadioButton) {
                             onSelectFormat(fmt)
                             onDismiss()
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(fmt.displayName, color = EmberfrostColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(fmt.subtitle, color = EmberfrostColors.TextSecondary, fontSize = 10.sp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(fmt.displayName, color = EmberfrostColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(fmt.subtitle, color = EmberfrostColors.TextSecondary, fontSize = 11.sp)
                     }
                     if (selected) {
-                        Text("ACTIVE", color = EmberfrostColors.EmberPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(EmberfrostColors.EmberPrimary)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("ACTIVE", color = EmberfrostColors.TextOnAccent, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -838,18 +903,20 @@ fun SheetCardContainer(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val sheetShape = RoundedCornerShape(24.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 320.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(EmberfrostColors.SurfaceDark)
-            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(14.dp))
+            .heightIn(max = 340.dp)
+            .clip(sheetShape)
+            .background(EmberfrostColors.SheetFillBrush)
+            .border(0.75.dp, EmberfrostColors.CardRimBrush, sheetShape)
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        EmberfrostSheetDragHandle()
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -858,22 +925,23 @@ fun SheetCardContainer(
             Text(
                 text = title,
                 color = EmberfrostColors.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
             )
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(EmberfrostColors.SurfaceElevated)
+                    .defaultMinSize(minWidth = 56.dp, minHeight = 34.dp)
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.EmberPrimary)
                     .semantics { contentDescription = "Close $title" }
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "Done",
-                    color = EmberfrostColors.EmberPrimary,
+                    color = EmberfrostColors.TextOnAccent,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -886,10 +954,11 @@ fun SheetCardContainer(
 @Composable
 fun SheetSectionTitle(text: String) {
     Text(
-        text = text,
-        color = EmberfrostColors.TextSecondary,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
+        text = text.uppercase(),
+        color = EmberfrostColors.TextMuted,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
         fontFamily = FontFamily.Monospace
     )
 }
@@ -901,23 +970,11 @@ fun SheetSelectableChip(
     accent: Color = EmberfrostColors.EmberPrimary,
     onClick: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) accent.copy(alpha = 0.24f) else EmberfrostColors.SurfaceElevated)
-            .border(1.dp, if (selected) accent else EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
-            .semantics { contentDescription = "$label${if (selected) ", selected" else ""}" }
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (selected) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            fontFamily = FontFamily.Monospace
-        )
-    }
+    EmberfrostCapsuleChip(
+        label = label,
+        selected = selected,
+        accent = accent,
+        minHeight = 38.dp,
+        onClick = onClick
+    )
 }

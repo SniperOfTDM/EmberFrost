@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
@@ -55,30 +56,29 @@ fun StudioModeTopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(EmberfrostColors.ObsidianBg)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(EmberfrostColors.FrostCyan.copy(alpha = 0.18f))
-                    .border(1.dp, EmberfrostColors.FrostCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.FrostCyan)
                     .semantics { contentDescription = "Studio Mode active, tap to switch to Simple Mode" }
                     .clickable(role = Role.Button, onClick = onReturnToSimple)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "STUDIO",
-                    color = EmberfrostColors.FrostCyan,
+                    color = EmberfrostColors.TextOnAccent,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace
                 )
             }
@@ -86,24 +86,28 @@ fun StudioModeTopBar(
             Row(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (drawerOpen) EmberfrostColors.EmberPrimary.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                    .border(1.dp, if (drawerOpen) EmberfrostColors.EmberPrimary else EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
+                    .clip(CircleShape)
+                    .background(if (drawerOpen) EmberfrostColors.EmberPrimary else EmberfrostColors.SurfaceElevated)
+                    .then(
+                        if (!drawerOpen) {
+                            Modifier.border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                        } else Modifier
+                    )
                     .semantics { contentDescription = if (drawerOpen) "Close HUD drawer" else "Open HUD drawer" }
                     .clickable(role = Role.Button, onClick = onToggleDrawer)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Tune,
                     contentDescription = null,
-                    tint = if (drawerOpen) EmberfrostColors.EmberPrimary else EmberfrostColors.TextSecondary,
-                    modifier = Modifier.size(14.dp)
+                    tint = if (drawerOpen) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
                     text = "HUD",
-                    color = if (drawerOpen) EmberfrostColors.EmberPrimary else EmberfrostColors.TextPrimary,
+                    color = if (drawerOpen) EmberfrostColors.TextOnAccent else EmberfrostColors.TextPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -112,38 +116,44 @@ fun StudioModeTopBar(
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(CircleShape)
                     .background(EmberfrostColors.SurfaceElevated)
-                    .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(10.dp))
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
                     .semantics { contentDescription = "Active lens $lensLabel, tap to pick lens" }
                     .clickable(role = Role.Button, onClick = onTapLens)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = lensLabel,
                     color = EmberfrostColors.TextPrimary,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
             }
 
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(44.dp)
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(EmberfrostColors.SurfaceElevated)
+                    .border(0.75.dp, EmberfrostColors.CardRimBrush, CircleShape)
+                    .semantics { contentDescription = "Camera settings" }
+                    .clickable(role = Role.Button, onClick = onOpenSettings),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Settings,
-                    contentDescription = "Camera settings",
+                    contentDescription = null,
                     tint = EmberfrostColors.TextPrimary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -177,10 +187,10 @@ fun StudioTapToAdjustTelemetryStrip(
     FlowRow(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(EmberfrostColors.SurfaceDark)
-            .border(1.dp, EmberfrostColors.HairlineBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .clip(RoundedCornerShape(20.dp))
+            .background(EmberfrostColors.CardFillBrush)
+            .border(0.75.dp, EmberfrostColors.CardRimBrush, RoundedCornerShape(20.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -222,30 +232,25 @@ fun StudioTapToAdjustTelemetryStrip(
         Row(
             modifier = Modifier
                 .defaultMinSize(minHeight = 36.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (manualControl.aeLocked) EmberfrostColors.AmberWarn.copy(alpha = 0.22f) else EmberfrostColors.SurfaceElevated)
-                .border(
-                    1.dp,
-                    if (manualControl.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.HairlineBorder,
-                    RoundedCornerShape(8.dp)
-                )
+                .clip(CircleShape)
+                .background(if (manualControl.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.SurfacePill)
                 .semantics {
                     contentDescription = if (manualControl.aeLocked) "Exposure locked, tap to unlock" else "Lock exposure and focus"
                 }
                 .clickable(role = Role.Switch, onClick = onToggleAeLock)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 imageVector = if (manualControl.aeLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                 contentDescription = null,
-                tint = if (manualControl.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.TextSecondary,
-                modifier = Modifier.size(14.dp)
+                tint = if (manualControl.aeLocked) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = if (manualControl.aeLocked) "LOCKED" else "LOCK",
-                color = if (manualControl.aeLocked) EmberfrostColors.AmberWarn else EmberfrostColors.TextSecondary,
+                color = if (manualControl.aeLocked) EmberfrostColors.TextOnAccent else EmberfrostColors.TextSecondary,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -263,43 +268,46 @@ private fun TelemetryTapToken(
     onClick: () -> Unit
 ) {
     val bg = when {
-        selected -> EmberfrostColors.EmberPrimary.copy(alpha = 0.24f)
-        isManual -> EmberfrostColors.EmberPrimary.copy(alpha = 0.14f)
-        else -> EmberfrostColors.SurfaceElevated
-    }
-    val borderColor = when {
         selected -> EmberfrostColors.EmberPrimary
-        isManual -> EmberfrostColors.EmberPrimary.copy(alpha = 0.55f)
-        else -> EmberfrostColors.HairlineBorder
+        isManual -> EmberfrostColors.EmberSoftFill
+        else -> EmberfrostColors.SurfacePill
     }
     Row(
         modifier = Modifier
             .defaultMinSize(minHeight = 36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(CircleShape)
             .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .then(
+                if (isManual && !selected) {
+                    Modifier.border(0.75.dp, EmberfrostColors.EmberPrimary.copy(alpha = 0.65f), CircleShape)
+                } else Modifier
+            )
             .semantics { contentDescription = contentDesc }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (isManual) {
             Text(
                 text = "M",
-                color = Color.Black,
+                color = if (selected) EmberfrostColors.EmberPrimary else EmberfrostColors.TextOnAccent,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(EmberfrostColors.EmberPrimary)
-                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) EmberfrostColors.TextOnAccent else EmberfrostColors.EmberPrimary)
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
         Text(
             text = text,
-            color = if (selected || isManual) EmberfrostColors.TextPrimary else EmberfrostColors.TextSecondary,
+            color = when {
+                selected -> EmberfrostColors.TextOnAccent
+                isManual -> EmberfrostColors.TextPrimary
+                else -> EmberfrostColors.TextSecondary
+            },
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,
