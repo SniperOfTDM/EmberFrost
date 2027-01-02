@@ -72,4 +72,71 @@ object ModelLicenseGuard {
             )
         }
     }
+
+    /**
+     * Audits BOTH code and weight SPDX licenses for a signed Model Hub catalog checkpoint.
+     * Blocks CC-BY-NC, research-only weights, MobileCLIP/AMLR, and misassigned Gemma terms.
+     */
+    fun verifyCatalogEntry(entry: ModelCatalogEntry): ModelLicenseVerdict {
+        val combinedText = listOf(
+            entry.id,
+            entry.fileName,
+            entry.upstreamCheckpoint,
+            entry.codeLicenseSpdx,
+            entry.weightLicenseSpdx
+        ).joinToString(" ").lowercase()
+
+        for (blocked in BLOCKED_KEYWORDS) {
+            if (combinedText.contains(blocked)) {
+                return ModelLicenseVerdict(
+                    status = ModelLicenseStatus.REJECTED_RESEARCH_ONLY,
+                    spdxLicense = entry.weightLicenseSpdx,
+                    reason = "Blocked non-commercial or research-only indicator: '$blocked'"
+                )
+            }
+        }
+
+        val codeNorm = entry.codeLicenseSpdx.trim().uppercase()
+        val weightNorm = entry.weightLicenseSpdx.trim().uppercase()
+        if (codeNorm.isBlank() || weightNorm.isBlank()) {
+            return ModelLicenseVerdict(
+                status = ModelLicenseStatus.REJECTED_MISSING_LICENSE,
+                spdxLicense = entry.weightLicenseSpdx,
+                reason = "Missing code or weight SPDX license declaration"
+            )
+        }
+
+        if (entry.pillar == ModelPillar.LOCAL_LLM_ASSISTANT &&
+            entry.runtime == ModelRuntimeBackend.LITERT_LM &&
+            weightNorm == "GEMMA-TERMS"
+        ) {
+            return ModelLicenseVerdict(
+                status = ModelLicenseStatus.APPROVED,
+                spdxLicense = entry.weightLicenseSpdx,
+                reason = "Approved opt-in Gemma-Terms for user-selected Local LLM Assistant"
+            )
+        }
+
+        if (codeNorm !in COMMERCIAL_SAFE_SPDX) {
+            return ModelLicenseVerdict(
+                status = ModelLicenseStatus.REJECTED_UNLISTED_LICENSE,
+                spdxLicense = entry.codeLicenseSpdx,
+                reason = "Code license '$codeNorm' is not on the commercial-safe allowlist"
+            )
+        }
+
+        if (weightNorm !in COMMERCIAL_SAFE_SPDX) {
+            return ModelLicenseVerdict(
+                status = ModelLicenseStatus.REJECTED_UNLISTED_LICENSE,
+                spdxLicense = entry.weightLicenseSpdx,
+                reason = "Weight license '$weightNorm' is not on the commercial-safe allowlist"
+            )
+        }
+
+        return ModelLicenseVerdict(
+            status = ModelLicenseStatus.APPROVED,
+            spdxLicense = entry.weightLicenseSpdx,
+            reason = "Approved commercial-safe checkpoint (code=$codeNorm, weights=$weightNorm)"
+        )
+    }
 }
