@@ -1,0 +1,189 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2027-01-02T17:39:47.077120+00:00",
+    "component": {
+      "type": "application",
+      "name": "EmberFrost Dual-App Photography Suite",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-only"
+          }
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "group": "androidx.core",
+      "name": "core-ktx",
+      "version": "1.16.0",
+      "purl": "pkg:maven/androidx.core/core-ktx@1.16.0"
+    },
+    {
+      "type": "library",
+      "group": "androidx.lifecycle",
+      "name": "lifecycle-runtime-ktx",
+      "version": "2.9.0",
+      "purl": "pkg:maven/androidx.lifecycle/lifecycle-runtime-ktx@2.9.0"
+    },
+    {
+      "type": "library",
+      "group": "androidx.lifecycle",
+      "name": "lifecycle-runtime-compose",
+      "version": "2.9.0",
+      "purl": "pkg:maven/androidx.lifecycle/lifecycle-runtime-compose@2.9.0"
+    },
+    {
+      "type": "library",
+      "group": "androidx.activity",
+      "name": "activity-compose",
+      "version": "1.10.1",
+      "purl": "pkg:maven/androidx.activity/activity-compose@1.10.1"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose",
+      "name": "compose-bom",
+      "version": "2025.05.00",
+      "purl": "pkg:maven/androidx.compose/compose-bom@2025.05.00"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose.ui",
+      "name": "ui",
+      "version": "bom-managed",
+      "purl": "pkg:maven/androidx.compose.ui/ui@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose.ui",
+      "name": "ui-graphics",
+      "version": "bom-managed",
+      "purl": "pkg:maven/androidx.compose.ui/ui-graphics@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose.ui",
+      "name": "ui-tooling",
+      "version": "bom-managed",
+      "purl": "pkg:maven/androidx.compose.ui/ui-tooling@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose.ui",
+      "name": "ui-tooling-preview",
+      "version": "bom-managed",
+      "purl": "pkg:maven/androidx.compose.ui/ui-tooling-preview@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose.material3",
+      "name": "material3",
+      "version": "bom-managed",
+      "purl": "pkg:maven/androidx.compose.material3/material3@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "androidx.compose.material",
+      "name": "material-icons-extended",
+      "version": "bom-managed",
+      "purl": "pkg:maven/androidx.compose.material/material-icons-extended@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "org.jetbrains.kotlinx",
+      "name": "kotlinx-coroutines-core",
+      "version": "1.10.2",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-core@1.10.2"
+    },
+    {
+      "type": "library",
+      "group": "org.jetbrains.kotlinx",
+      "name": "kotlinx-coroutines-android",
+      "version": "1.10.2",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-android@1.10.2"
+    },
+    {
+      "type": "library",
+      "group": "org.jetbrains.kotlinx",
+      "name": "kotlinx-serialization-json",
+      "version": "1.8.1",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-serialization-json@1.8.1"
+    },
+    {
+      "type": "library",
+      "group": "com.github.luben",
+      "name": "zstd-jni",
+      "version": "1.5.7-2",
+      "purl": "pkg:maven/com.github.luben/zstd-jni@1.5.7-2"
+    },
+    {
+      "type": "library",
+      "group": "org.lz4",
+      "name": "lz4-java",
+      "version": "1.8.0",
+      "purl": "pkg:maven/org.lz4/lz4-java@1.8.0"
+    },
+    {
+      "type": "library",
+      "group": "com.google.ai.edge.litert",
+      "name": "litert",
+      "version": "2.4.1",
+      "purl": "pkg:maven/com.google.ai.edge.litert/litert@2.4.1"
+    },
+    {
+      "type": "library",
+      "group": "com.google.ai.edge.litertlm",
+      "name": "litertlm-android",
+      "version": "0.20.0",
+      "purl": "pkg:maven/com.google.ai.edge.litertlm/litertlm-android@0.20.0"
+    },
+    {
+      "type": "library",
+      "group": "com.microsoft.onnxruntime",
+      "name": "onnxruntime-android",
+      "version": "1.20.0",
+      "purl": "pkg:maven/com.microsoft.onnxruntime/onnxruntime-android@1.20.0"
+    },
+    {
+      "type": "library",
+      "group": "org.junit",
+      "name": "junit-bom",
+      "version": "5.12.2",
+      "purl": "pkg:maven/org.junit/junit-bom@5.12.2"
+    },
+    {
+      "type": "library",
+      "group": "org.junit.jupiter",
+      "name": "junit-jupiter",
+      "version": "bom-managed",
+      "purl": "pkg:maven/org.junit.jupiter/junit-jupiter@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "org.junit.platform",
+      "name": "junit-platform-launcher",
+      "version": "bom-managed",
+      "purl": "pkg:maven/org.junit.platform/junit-platform-launcher@bom-managed"
+    },
+    {
+      "type": "library",
+      "group": "junit",
+      "name": "junit",
+      "version": "4.13.2",
+      "purl": "pkg:maven/junit/junit@4.13.2"
+    },
+    {
+      "type": "library",
+      "group": "androidx.test.ext",
+      "name": "junit",
+      "version": "1.2.1",
+      "purl": "pkg:maven/androidx.test.ext/junit@1.2.1"
+    }
+  ]
+}
