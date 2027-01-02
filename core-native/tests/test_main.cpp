@@ -12,6 +12,10 @@
 #include "darkroom/darkroom_color_ops.hpp"
 #include "darkroom/patchmatch_heal.hpp"
 #include "video/isobmff_muxer_patcher.hpp"
+#include "nature/panorama_stitcher.h"
+#include "color/camera_dng_profile.h"
+#include "search/neon_vector_search.h"
+#include <chrono>
 #include "video/audio_dsp.hpp"
 #include "video/smpte_timecode.hpp"
 #include "hdr/radiance_merge.hpp"
@@ -1158,6 +1162,91 @@ void test_isobmff_streaming_300mb_file() {
     std::cout << "[PASS] test_isobmff_streaming_300mb_file (" << (res.output_bytes_written / (1024 * 1024)) << " MiB streamed)\n";
 }
 
+void test_panorama_horizontal_stitcher() {
+    const int fullW = 96;
+    const int h = 48;
+    std::vector<float> scene(static_cast<size_t>(fullW) * h * 3u);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < fullW; ++x) {
+            const size_t i = (static_cast<size_t>(y) * fullW + x) * 3u;
+            scene[i + 0] = 0.5f + 0.4f * std::sin(x * 0.25f) * std::cos(y * 0.2f);
+            scene[i + 1] = 0.4f + 0.35f * std::cos(x * 0.18f + y * 0.12f);
+            scene[i + 2] = 0.3f + 0.3f * std::sin((x + y) * 0.15f);
+        }
+    }
+    const int cropW = 64;
+    const int shiftX = 24;
+    std::vector<float> f1(static_cast<size_t>(cropW) * h * 3u);
+    std::vector<float> f2(static_cast<size_t>(cropW) * h * 3u);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < cropW; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                f1[(y * cropW + x) * 3 + c] = scene[(y * fullW + x) * 3 + c];
+                f2[(y * cropW + x) * 3 + c] = scene[(y * fullW + (x + shiftX)) * 3 + c];
+            }
+        }
+    }
+    std::vector<emberfrost::nature::PanoramaFrameView> frames = {
+        {f1.data(), cropW, h},
+        {f2.data(), cropW, h}
+    };
+    auto stitched = emberfrost::nature::stitchPanoramaHorizontal(frames, 4);
+    check_true("pano_ok", stitched.ok);
+    check_true("pano_shift_close", std::abs(stitched.offsetX[1] - shiftX) <= 2);
+    check_true("pano_canvas_wider", stitched.width >= cropW + shiftX - 2);
+    std::cout << "[PASS] test_panorama_horizontal_stitcher (canvas=" << stitched.width << "x" << stitched.height << ")\n";
+}
+
+void test_raw_security_guards_and_dng_profile() {
+    const uint8_t dngHdr[16] = {'I','I', 0x2A, 0x00, 0x08, 0,0,0,0,0,0,0,0,0,0,0};
+    auto okDng = emberfrost::color::validateRawHeaderSecurity(dngHdr, 16, 48ULL * 1024 * 1024, 8000, 6000);
+    check_true("raw_guard_accepts_dng", okDng.allowed);
+
+    const uint8_t cr3Hdr[16] = {0,0,0,24,'f','t','y','p','c','r','x',' ',0,0,0,0};
+    auto okCr3 = emberfrost::color::validateRawHeaderSecurity(cr3Hdr, 16, 32ULL * 1024 * 1024, 6000, 4000);
+    check_true("raw_guard_accepts_cr3", okCr3.allowed);
+
+    auto tooBig = emberfrost::color::validateRawHeaderSecurity(dngHdr, 16, 300ULL * 1024 * 1024, 8000, 6000);
+    check_true("raw_guard_blocks_over_250mb", !tooBig.allowed);
+
+    auto tooManyPx = emberfrost::color::validateRawHeaderSecurity(dngHdr, 16, 50ULL * 1024 * 1024, 15000, 10000);
+    check_true("raw_guard_blocks_over_100mp", !tooManyPx.allowed);
+
+    emberfrost::color::DualIlluminantDngProfile prof{};
+    prof.colorMatrixStdA = {0.72f, -0.20f, -0.06f, -0.42f, 1.24f, 0.21f, -0.05f, 0.19f, 0.71f};
+    prof.colorMatrixD65 = {0.67f, -0.17f, -0.05f, -0.37f, 1.18f, 0.18f, -0.04f, 0.16f, 0.66f};
+    auto m5500 = emberfrost::color::computeIlluminantAdaptiveCameraToSrgbMatrix(prof, 5500.0f);
+    check_near("dng_row0_white_balance", m5500[0] + m5500[1] + m5500[2], 1.0, 1e-4);
+    check_near("dng_row1_white_balance", m5500[3] + m5500[4] + m5500[5], 1.0, 1e-4);
+    check_near("dng_row2_white_balance", m5500[6] + m5500[7] + m5500[8], 1.0, 1e-4);
+    std::cout << "[PASS] test_raw_security_guards_and_dng_profile\n";
+}
+
+void test_neon_vector_search_10k_benchmark() {
+    const int numItems = 10000;
+    const int dim = 128;
+    std::vector<float> db(static_cast<size_t>(numItems) * dim, 0.0f);
+    for (int i = 0; i < numItems; ++i) {
+        db[static_cast<size_t>(i) * dim + (i % dim)] = 1.0f;
+    }
+    std::vector<float> query(dim, 0.0f);
+    query[7] = 1.0f;
+    std::fill(db.begin() + 4242 * dim, db.begin() + 4243 * dim, 0.0f);
+    db[4242 * dim + 7] = 1.0f;
+    db[4242 * dim + 8] = 0.05f;
+    query[8] = 0.05f;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto top = emberfrost::search::topKCosineSearch(query.data(), db.data(), numItems, dim, 5);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    check_true("vector_search_returns_5", top.size() == 5u);
+    check_true("vector_search_finds_4242_first", top[0].index == 4242);
+    check_true("vector_search_fast_under_50ms", ms < 50.0);
+    std::cout << "[PASS] test_neon_vector_search_10k_benchmark (" << ms << " ms for 10k items)\n";
+}
+
 } // namespace
 
 int main() {
@@ -1189,6 +1278,9 @@ int main() {
     test_jni_guided_filter();
     test_jni_super_res_and_fallback();
     test_isobmff_streaming_300mb_file();
+    test_panorama_horizontal_stitcher();
+    test_raw_security_guards_and_dng_profile();
+    test_neon_vector_search_10k_benchmark();
 
     if (g_failures > 0) {
         std::cerr << "\nTOTAL FAILURES: " << g_failures << "\n";

@@ -18,6 +18,7 @@ set(CORE_SOURCES
     src/main/cpp/color/oklab_lut.cpp
     src/main/cpp/color/color_calibration.cpp
     src/main/cpp/color/lateral_ca.cpp
+    src/main/cpp/color/camera_dng_profile.cpp
     src/main/cpp/bayer/malvar_demosaic.cpp
     src/main/cpp/bayer/bayer_kernel_merge.cpp
     src/main/cpp/bayer/hot_pixel_filter.cpp
@@ -26,6 +27,8 @@ set(CORE_SOURCES
     src/main/cpp/nature/virtual_gnd.cpp
     src/main/cpp/nature/focus_stack.cpp
     src/main/cpp/nature/virtual_nd.cpp
+    src/main/cpp/nature/panorama_stitcher.cpp
+    src/main/cpp/search/neon_vector_search.cpp
     src/main/cpp/darkroom/patchmatch_heal.cpp
     src/main/cpp/darkroom/darkroom_color_ops.cpp
     src/main/cpp/video/smpte_timecode.cpp

@@ -330,4 +330,39 @@ object EmberfrostNative {
         ceilingDbfs: Float = -1.0f,
         sampleRateHz: Int = 48000
     ): FloatArray?
+
+    /** Multi-shot horizontal panorama stitcher -> interleaved linear RGB; writes [canvasW, canvasH] into outCanvasWH. */
+    external fun stitchPanoramaHorizontal(
+        stackedRgbFrames: FloatArray,
+        frameCount: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+        maxVerticalShiftPx: Int = 24,
+        outCanvasWH: IntArray? = null
+    ): FloatArray?
+
+    /** Pre-decode RAW security guard (returns non-zero format enum when safe <= 250 MB / <= 100 MP, 0 when blocked). */
+    external fun validateRawHeaderSecurity(
+        headerBytes: ByteArray,
+        totalFileBytes: Long,
+        declaredWidth: Int = 0,
+        declaredHeight: Int = 0
+    ): Int
+
+    /** Dual-illuminant DNG ColorMatrix Bradford adaptation -> 3x3 Camera-to-Linear-sRGB matrix. */
+    external fun computeAdaptiveCameraMatrix(
+        matrixStdA9: FloatArray,
+        matrixD65_9: FloatArray,
+        targetKelvin: Float
+    ): FloatArray?
+
+    /** NEON-accelerated Top-K cosine similarity search across L2-normalized SigLIP 2 embeddings. */
+    external fun topKCosineSearch(
+        queryNormalized: FloatArray,
+        databaseFlatNormalized: FloatArray,
+        numItems: Int,
+        dim: Int,
+        topK: Int,
+        outScores: FloatArray? = null
+    ): IntArray?
 }

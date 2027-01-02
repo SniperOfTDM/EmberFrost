@@ -15,6 +15,9 @@
 #include "darkroom/patchmatch_heal.hpp"
 #include "video/isobmff_muxer_patcher.hpp"
 #include "video/audio_dsp.hpp"
+#include "nature/panorama_stitcher.h"
+#include "color/camera_dng_profile.h"
+#include "search/neon_vector_search.h"
 #include "video/smpte_timecode.hpp"
 #include "hdr/radiance_merge.hpp"
 #include "hdr/raw_linearize.hpp"
@@ -1042,6 +1045,126 @@ Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_applyPcm16ClipGuardI
         static_cast<float>(res.samples_limited)
     };
     return make_float_array(env, out);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_stitchPanoramaHorizontal(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray stackedRgbFrames,
+    jint frameCount,
+    jint frameWidth,
+    jint frameHeight,
+    jint maxVerticalShiftPx,
+    jintArray outCanvasWH
+) {
+    if (stackedRgbFrames == nullptr || frameCount < 2 || frameWidth <= 0 || frameHeight <= 0) return nullptr;
+    std::vector<float> flat;
+    if (!copy_jfloat_array(env, stackedRgbFrames, flat)) return nullptr;
+    const size_t perFrame = static_cast<size_t>(frameWidth) * frameHeight * 3u;
+    if (flat.size() < perFrame * static_cast<size_t>(frameCount)) return nullptr;
+
+    std::vector<emberfrost::nature::PanoramaFrameView> views;
+    views.reserve(static_cast<size_t>(frameCount));
+    for (int i = 0; i < frameCount; ++i) {
+        views.push_back(emberfrost::nature::PanoramaFrameView{
+            flat.data() + static_cast<size_t>(i) * perFrame,
+            frameWidth,
+            frameHeight
+        });
+    }
+    auto res = emberfrost::nature::stitchPanoramaHorizontal(views, maxVerticalShiftPx);
+    if (!res.ok) return nullptr;
+    if (outCanvasWH != nullptr && env->GetArrayLength(outCanvasWH) >= 2) {
+        jint wh[2] = {res.width, res.height};
+        env->SetIntArrayRegion(outCanvasWH, 0, 2, wh);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    return make_float_array(env, res.rgb);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_validateRawHeaderSecurity(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray headerBytes,
+    jlong totalFileBytes,
+    jint declaredWidth,
+    jint declaredHeight
+) {
+    if (headerBytes == nullptr) return 0;
+    const jsize len = env->GetArrayLength(headerBytes);
+    if (len < 12) return 0;
+    std::vector<uint8_t> buf(static_cast<size_t>(len));
+    env->GetByteArrayRegion(headerBytes, 0, len, reinterpret_cast<jbyte*>(buf.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return 0;
+    }
+    auto audit = emberfrost::color::validateRawHeaderSecurity(
+        buf.data(), buf.size(), static_cast<uint64_t>(totalFileBytes), declaredWidth, declaredHeight
+    );
+    return audit.allowed ? static_cast<jint>(audit.format) : 0;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_computeAdaptiveCameraMatrix(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray matrixStdA9,
+    jfloatArray matrixD65_9,
+    jfloat targetKelvin
+) {
+    if (matrixStdA9 == nullptr || matrixD65_9 == nullptr) return nullptr;
+    std::vector<float> a, b;
+    if (!copy_jfloat_array(env, matrixStdA9, a) || a.size() != 9u) return nullptr;
+    if (!copy_jfloat_array(env, matrixD65_9, b) || b.size() != 9u) return nullptr;
+
+    emberfrost::color::DualIlluminantDngProfile prof{};
+    for (int i = 0; i < 9; ++i) {
+        prof.colorMatrixStdA[i] = a[i];
+        prof.colorMatrixD65[i] = b[i];
+    }
+    auto mat = emberfrost::color::computeIlluminantAdaptiveCameraToSrgbMatrix(prof, targetKelvin);
+    std::vector<float> out(mat.begin(), mat.end());
+    return make_float_array(env, out);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_sniperoftdm_emberfrost_nativecore_EmberfrostNative_topKCosineSearch(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jfloatArray queryNormalized,
+    jfloatArray databaseFlatNormalized,
+    jint numItems,
+    jint dim,
+    jint topK,
+    jfloatArray outScores
+) {
+    if (queryNormalized == nullptr || databaseFlatNormalized == nullptr || numItems <= 0 || dim <= 0 || topK <= 0) {
+        return nullptr;
+    }
+    std::vector<float> q, db;
+    if (!copy_jfloat_array(env, queryNormalized, q) || static_cast<int>(q.size()) != dim) return nullptr;
+    if (!copy_jfloat_array(env, databaseFlatNormalized, db)) return nullptr;
+    if (db.size() < static_cast<size_t>(numItems) * static_cast<size_t>(dim)) return nullptr;
+
+    auto matches = emberfrost::search::topKCosineSearch(q.data(), db.data(), numItems, dim, topK);
+    std::vector<jint> indices(matches.size());
+    std::vector<jfloat> scores(matches.size());
+    for (size_t i = 0; i < matches.size(); ++i) {
+        indices[i] = matches[i].index;
+        scores[i] = matches[i].score;
+    }
+    if (outScores != nullptr && env->GetArrayLength(outScores) >= static_cast<jsize>(scores.size())) {
+        env->SetFloatArrayRegion(outScores, 0, static_cast<jsize>(scores.size()), scores.data());
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    jintArray idxOut = env->NewIntArray(static_cast<jsize>(indices.size()));
+    if (idxOut != nullptr && !indices.empty()) {
+        env->SetIntArrayRegion(idxOut, 0, static_cast<jsize>(indices.size()), indices.data());
+    }
+    return idxOut;
 }
 
 } // extern "C"
