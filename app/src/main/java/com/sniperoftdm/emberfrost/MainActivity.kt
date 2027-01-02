@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.sniperoftdm.emberfrost.handoff.CameraStudioHandoffLauncher
 import com.sniperoftdm.emberfrost.ml.HardwareTierDetector
 import com.sniperoftdm.emberfrost.storage.darkroom.DefaultHandlersProvider
 import com.sniperoftdm.emberfrost.storage.darkroom.TiledDarkroomStageHandlers
@@ -255,8 +256,21 @@ class MainActivity : ComponentActivity() {
                                     destination = EmberfrostDestination.VAULT_DETAIL
                                 },
                                 onOpenEntryInDarkroom = { entry ->
-                                    selectedEntryId = entry.id
-                                    destination = EmberfrostDestination.DARKROOM_STUDIO
+                                    val previewFile = entry.uriOrPath
+                                        .takeIf { !it.startsWith("content://") }
+                                        ?.let { File(it) }
+                                    val handedOff = CameraStudioHandoffLauncher.openSceneInStudio(
+                                        context = this@MainActivity,
+                                        sceneId = entry.id,
+                                        previewFile = previewFile,
+                                        captureMode = entry.captureModeTag ?: "AUTO_HDR",
+                                        hasLinearHdr = entry.hasLinearHdr,
+                                        hasDngSource = entry.hasRawDng
+                                    )
+                                    if (!handedOff) {
+                                        selectedEntryId = entry.id
+                                        destination = EmberfrostDestination.DARKROOM_STUDIO
+                                    }
                                 },
                                 onBackToCamera = { destination = EmberfrostDestination.VIEWFINDER }
                             )
@@ -274,7 +288,22 @@ class MainActivity : ComponentActivity() {
                                         val updated = vaultIndexer.toggleFavorite(entryId)
                                         vaultEntries = updated.entries.values.toList()
                                     },
-                                    onOpenInDarkroom = { destination = EmberfrostDestination.DARKROOM_STUDIO }
+                                    onOpenInDarkroom = {
+                                        val previewFile = currentEntry.uriOrPath
+                                            .takeIf { !it.startsWith("content://") }
+                                            ?.let { File(it) }
+                                        val handedOff = CameraStudioHandoffLauncher.openSceneInStudio(
+                                            context = this@MainActivity,
+                                            sceneId = currentEntry.id,
+                                            previewFile = previewFile,
+                                            captureMode = currentEntry.captureModeTag ?: "AUTO_HDR",
+                                            hasLinearHdr = currentEntry.hasLinearHdr,
+                                            hasDngSource = currentEntry.hasRawDng
+                                        )
+                                        if (!handedOff) {
+                                            destination = EmberfrostDestination.DARKROOM_STUDIO
+                                        }
+                                    }
                                 )
                             }
                         }

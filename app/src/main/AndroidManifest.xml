@@ -1,7 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Strictly 100% Offline: NO android.permission.INTERNET declared -->
+    <!-- Strictly 100% Offline: enforce ZERO internet permissions -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
+
+    <!-- Signature-protected custom permission shared with EmberFrost Studio -->
+    <permission
+        android:name="com.sniperoftdm.emberfrost.permission.HANDOFF"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.sniperoftdm.emberfrost.permission.HANDOFF" />
+
+    <queries>
+        <intent>
+            <action android:name="com.sniperoftdm.emberfrost.action.OPEN_IN_STUDIO" />
+        </intent>
+    </queries>
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -51,6 +70,17 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- FileProvider for signature-protected ScenePacket/RAW handoff to EmberFrost Studio -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/camera_file_paths" />
+        </provider>
 
     </application>
 </manifest>

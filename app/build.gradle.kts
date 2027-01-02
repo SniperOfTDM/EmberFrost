@@ -13,8 +13,8 @@ android {
         applicationId = "com.sniperoftdm.emberfrost"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 31
-        versionName = "2.3.2-video-gallery"
+        versionCode = 32
+        versionName = "3.0.0-stage1a"
 
         ndk {
             val dualAbi = findProperty("emberfrost.dualAbi")?.toString()?.toBoolean() == true
@@ -126,4 +126,27 @@ dependencies {
 
     testImplementation(libs.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)
+}
+
+tasks.register("verifyCameraZeroInternet") {
+    group = "verification"
+    description = "Fails if EmberFrost Camera release manifest declares INTERNET or ACCESS_NETWORK_STATE."
+    dependsOn("processReleaseMainManifest")
+    doLast {
+        val mergedManifest = layout.buildDirectory
+            .file("intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml")
+            .get().asFile
+        if (!mergedManifest.exists()) {
+            throw org.gradle.api.GradleException("Merged camera release manifest not found at ${mergedManifest.path}")
+        }
+        val text = mergedManifest.readText()
+        val forbidden = listOf("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE")
+        val violations = forbidden.filter { text.contains(it) }
+        if (violations.isNotEmpty()) {
+            throw org.gradle.api.GradleException(
+                "PRIVACY GATE FAILED: :app release manifest contains forbidden permissions: $violations"
+            )
+        }
+        logger.lifecycle("PRIVACY GATE PASSED: :app release has ZERO internet permissions.")
+    }
 }
