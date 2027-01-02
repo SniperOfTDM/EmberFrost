@@ -41,8 +41,8 @@ class ModelHubManifestVerifierTest {
         assertTrue("Expected valid manifest but got $result", result is ManifestVerificationResult.Valid)
         val valid = result as ManifestVerificationResult.Valid
         assertEquals(0, valid.rejectedModels.size)
-        assertEquals(5, valid.downloadableModels.size)
-        assertEquals(19, valid.pendingVerificationModels.size)
+        assertEquals(12, valid.downloadableModels.size)
+        assertEquals(12, valid.pendingVerificationModels.size)
         assertEquals(24, valid.downloadableModels.size + valid.pendingVerificationModels.size)
     }
 
