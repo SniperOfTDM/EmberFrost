@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Signature-protected custom permission shared across EmberFrost Camera and EmberFrost Studio -->
+    <permission
+        android:name="com.sniperoftdm.emberfrost.permission.HANDOFF"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.sniperoftdm.emberfrost.permission.HANDOFF" />
+
+    <!-- Local media & background darkroom sync only (NO INTERNET in base manifest) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <uses-feature android:glEsVersion="0x00030002" android:required="true" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/studio_app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.EmberfrostStudio">
+
+        <activity
+            android:name=".StudioMainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Receive photos/videos shared from system gallery or third-party apps -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Signature-protected Camera-to-Studio handoff receiver -->
+        <activity
+            android:name=".handoff.StudioHandoffReceiverActivity"
+            android:exported="true"
+            android:permission="com.sniperoftdm.emberfrost.permission.HANDOFF"
+            android:theme="@style/Theme.EmberfrostStudio">
+            <intent-filter>
+                <action android:name="com.sniperoftdm.emberfrost.action.OPEN_IN_STUDIO" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Isolated :darkroom worker process for full-res GLES, LibRaw, and tiled ML -->
+        <service
+            android:name="com.sniperoftdm.emberfrost.storage.darkroom.DarkroomForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:process=":darkroom" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/studio_file_paths" />
+        </provider>
+
+    </application>
+</manifest>
