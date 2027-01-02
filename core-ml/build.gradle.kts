@@ -31,6 +31,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.litert)
     implementation(libs.litert.lm.android)
+    implementation(libs.onnxruntime.android)
 
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.core)

@@ -29,8 +29,10 @@
 -keep class net.jpountz.** { *; }
 -keep class com.google.ai.edge.litert.** { *; }
 -keep class com.google.ai.edge.litertlm.** { *; }
+-keep class ai.onnxruntime.** { *; }
 -dontwarn com.google.ai.edge.litert.**
 -dontwarn com.google.ai.edge.litertlm.**
+-dontwarn ai.onnxruntime.**
 -dontwarn net.jpountz.**
 
 -keepattributes SourceFile,LineNumberTable

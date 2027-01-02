@@ -11,6 +11,7 @@ zstdJni = "1.5.7-2"
 lz4Java = "1.8.0"
 litert = "2.4.1"
 litertLm = "0.20.0"
+onnxRuntime = "1.20.0"
 junit5 = "5.12.2"
 junit4 = "4.13.2"
 androidxTestExt = "1.2.1"
@@ -43,6 +44,7 @@ zstd-jni-jvm = { group = "com.github.luben", name = "zstd-jni", version.ref = "z
 lz4-java = { group = "org.lz4", name = "lz4-java", version.ref = "lz4Java" }
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
 litert-lm-android = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertLm" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxRuntime" }
 
 junit5-bom = { group = "org.junit", name = "junit-bom", version.ref = "junit5" }
 junit5-jupiter = { group = "org.junit.jupiter", name = "junit-jupiter" }
